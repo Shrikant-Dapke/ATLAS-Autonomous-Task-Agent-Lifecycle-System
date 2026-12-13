@@ -10,7 +10,7 @@
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "pack": "electron-builder --dir"
+    "package:dir": "electron-builder --dir -c.electronDist=node_modules/electron/dist"
   },
   "dependencies": {
     "@atlas/shared-types": "workspace:*"
@@ -39,6 +39,9 @@
     },
     "files": [
       "out/**/*"
-    ]
+    ],
+    "win": {
+      "signAndEditExecutable": false
+    }
   }
 }

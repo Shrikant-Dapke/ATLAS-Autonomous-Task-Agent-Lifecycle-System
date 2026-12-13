@@ -1,0 +1,245 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import process from "node:process";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { _electron as electron } from "playwright-core";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, "..", "..");
+const BACKEND_DIR = path.join(ROOT_DIR, "apps", "backend");
+const PACKAGED_EXE = path.join(
+  ROOT_DIR,
+  "apps",
+  "desktop",
+  "release",
+  "win-unpacked",
+  "ATLAS Desktop.exe",
+);
+
+async function waitForHttp(url, timeoutMs = 45_000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastErr = null;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url);
+      if (res.status < 500) {
+        return res;
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+    await delay(300);
+  }
+  throw new Error(`Timed out waiting for ${url}: ${String(lastErr)}`);
+}
+
+function killProcessTree(child) {
+  if (!child || child.pid === undefined || child.killed) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    if (process.platform === "win32") {
+      const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+        stdio: "ignore",
+      });
+      killer.on("exit", () => resolve());
+      killer.on("error", () => resolve());
+    } else {
+      child.kill("SIGTERM");
+      setTimeout(resolve, 500);
+    }
+  });
+}
+
+async function cleanupTestUsers(emails) {
+  if (!emails.length) return;
+  const pyCode = [
+    "import asyncio, json, os, sqlalchemy as sa",
+    "from atlas.audit.models import AuditLog",
+    "from atlas.auth.models import User",
+    "from atlas.core.config import Settings",
+    "from atlas.db.session import create_engine, create_session_factory",
+    "async def main():",
+    "  emails = json.loads(os.environ['ATLAS_E2E_CLEANUP_EMAILS'])",
+    "  engine = create_engine(Settings().database_url)",
+    "  factory = create_session_factory(engine)",
+    "  async with factory() as db:",
+    "    uids = (await db.scalars(sa.select(User.id).where(User.email.in_(emails)))).all()",
+    "    if uids:",
+    "      await db.execute(sa.delete(AuditLog).where(AuditLog.user_id.in_(uids)))",
+    "      await db.execute(sa.delete(User).where(User.id.in_(uids)))",
+    "      await db.commit()",
+    "  await engine.dispose()",
+    "asyncio.run(main())",
+  ].join("\n");
+
+  await new Promise((resolve) => {
+    const proc = spawn("uv", ["run", "--directory", BACKEND_DIR, "python", "-c", pyCode], {
+      cwd: ROOT_DIR,
+      env: { ...process.env, ATLAS_E2E_CLEANUP_EMAILS: JSON.stringify(emails) },
+      stdio: "inherit",
+      shell: false,
+    });
+    proc.on("exit", () => resolve());
+    proc.on("error", () => resolve());
+  });
+}
+
+async function main() {
+  assert.ok(fs.existsSync(PACKAGED_EXE), `Packaged binary missing: ${PACKAGED_EXE}`);
+
+  const apiPort = 8012;
+  const backendProc = spawn(
+    "uv",
+    ["run", "--directory", BACKEND_DIR, "uvicorn", "atlas.main:app", "--host", "127.0.0.1", "--port", String(apiPort)],
+    {
+      cwd: ROOT_DIR,
+      env: {
+        ...process.env,
+        APP_ENV: "development",
+        RATE_LIMIT_ENABLED: "true",
+        RATE_LIMIT_AUTH_REQUESTS: "100",
+        EMAIL_PROVIDER: "mock",
+        NO_PROXY: "127.0.0.1,localhost",
+        no_proxy: "127.0.0.1,localhost",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+      shell: false,
+    },
+  );
+  let backendLogs = "";
+  backendProc.stdout?.on("data", (d) => (backendLogs += d.toString()));
+  backendProc.stderr?.on("data", (d) => (backendLogs += d.toString()));
+
+  const email = `electron-e2e-${Date.now()}@example.com`;
+  const password = "ElectronPass123!";
+  const createdEmails = [email];
+  let electronApp = null;
+
+  try {
+    await waitForHttp(`http://127.0.0.1:${apiPort}/api/v1/health`, 45_000);
+
+    // Seed user via dedicated desktop register endpoint
+    const seedRes = await fetch(`http://127.0.0.1:${apiPort}/api/v1/auth/desktop/register`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-ATLAS-Desktop-Client": "electron-ipc",
+      },
+      body: JSON.stringify({ email, password, full_name: "Electron E2E" }),
+    });
+    assert.equal(seedRes.status, 201, `Seed register failed: ${await seedRes.text()}`);
+
+    electronApp = await electron.launch({
+      executablePath: PACKAGED_EXE,
+      env: {
+        ...process.env,
+        ATLAS_API_BASE_URL: `http://127.0.0.1:${apiPort}/api/v1`,
+        NO_PROXY: "127.0.0.1,localhost",
+        no_proxy: "127.0.0.1,localhost",
+      },
+    });
+
+    const page = await electronApp.firstWindow();
+    const pageErrors = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const initialUrl = page.url();
+    assert.ok(initialUrl.startsWith("file:///"), `Expected packaged file:// URL, got ${initialUrl}`);
+
+    // Verify /health and /ready render via main-process IPC despite connect-src 'none'
+    await page.getByText(/ATLAS 0\.1\.0 \(ok\)/).waitFor({ timeout: 15_000 });
+    await page.getByText(/READY/).waitFor({ timeout: 15_000 });
+
+    // Sign In via desktop IPC (/auth/desktop/login)
+    await page.getByPlaceholder("you@example.com").fill(email);
+    await page.getByPlaceholder("Password").fill(password);
+    await page.getByRole("button", { name: "Sign In" }).click();
+
+    await page.getByText("Signed in via Desktop IPC proxy (token pair held in memory).").waitFor({
+      timeout: 15_000,
+    });
+    await page.getByText(email).waitFor({ timeout: 10_000 });
+
+    // Rotate Token (/auth/desktop/refresh)
+    await page.getByRole("button", { name: "Rotate Token" }).click();
+    await page.getByText("Desktop session token rotated.").waitFor({ timeout: 15_000 });
+
+    // Security Probe 1: encoded traversal blocked by pre/post-normalization IPC validation
+    const traversalRejected = await page.evaluate(async () => {
+      try {
+        await window.atlasDesktop.apiRequest({
+          method: "GET",
+          path: "/auth/%2e%2e/%2e%2e/admin",
+        });
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    assert.equal(traversalRejected, true, "IPC encoded path traversal must reject");
+
+    // Security Probe 2: renderer spoofing transport header rejected
+    const spoofRejected = await page.evaluate(async () => {
+      try {
+        await window.atlasDesktop.apiRequest({
+          method: "POST",
+          path: "/auth/desktop/login",
+          headers: { "x-atlas-desktop-client": "spoof" },
+          body: "{}",
+        });
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    assert.equal(spoofRejected, true, "Renderer transport header override must reject");
+
+    // Security Probe 3: direct renderer fetch() blocked by connect-src 'none' CSP
+    const directFetchBlocked = await page.evaluate(async (port) => {
+      try {
+        await fetch(`http://127.0.0.1:${port}/api/v1/health`);
+        return false;
+      } catch {
+        return true;
+      }
+    }, apiPort);
+    assert.equal(directFetchBlocked, true, "Direct renderer fetch must be blocked by CSP connect-src 'none'");
+
+    // Security Probe 4: zero cookies persisted in Electron session
+    const cookies = await electronApp.evaluate(async ({ session }) =>
+      session.defaultSession.cookies.get({}),
+    );
+    assert.equal(cookies.length, 0, "Electron desktop session must store zero cookies");
+
+    // Sign Out (/auth/desktop/logout)
+    await page.getByRole("button", { name: "Sign Out" }).click();
+    await page.getByRole("button", { name: "Sign In" }).waitFor({ timeout: 10_000 });
+
+    // Security Probe 5: window.open and navigation outside packaged renderer are denied
+    const popupOpened = await page.evaluate(() => Boolean(window.open("https://example.com")));
+    assert.equal(popupOpened, false, "window.open must be denied");
+
+    await page.evaluate(() => {
+      window.location.href = "https://example.com";
+    });
+    await delay(500);
+    assert.equal(page.url(), initialUrl, "Main window must stay on packaged renderer file:// URL");
+
+    assert.deepEqual(pageErrors, []);
+    console.log(`[PASS] Packaged Windows Electron E2E passed for ${email} (${PACKAGED_EXE})`);
+  } catch (err) {
+    console.error(`Backend logs:\n${backendLogs}`);
+    throw err;
+  } finally {
+    if (electronApp) await electronApp.close();
+    await killProcessTree(backendProc);
+    await cleanupTestUsers(createdEmails);
+  }
+}
+
+await main();
