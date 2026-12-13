@@ -6,6 +6,8 @@ from collections.abc import AsyncIterator
 
 import pytest
 import sqlalchemy as sa
+from arq import create_pool
+from arq.worker import Worker
 from httpx import ASGITransport, AsyncClient
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +20,7 @@ from atlas.core.rate_limit import RateLimiter
 from atlas.db.session import create_engine, create_session_factory, get_db_session
 from atlas.email.mock_provider import InMemoryEmailProvider
 from atlas.main import create_app
+from atlas.workers.settings import WorkerSettings, build_redis_settings
 
 EXPECTED_M1_TABLES = {
     "alembic_version",
@@ -206,3 +209,32 @@ async def test_real_stack_ready_and_auth_lifecycle() -> None:
                 await cleanup.commit()
         await redis.aclose()
         await engine.dispose()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_real_arq_worker_enqueue_and_execute_health_ping() -> None:
+    settings = Settings()
+    redis_settings = build_redis_settings(settings.redis_url)
+    queue_name = f"atlas:test:arq:{uuid.uuid4().hex[:8]}"
+    pool = await create_pool(redis_settings, default_queue_name=queue_name)
+    worker = Worker(
+        functions=WorkerSettings.functions,
+        redis_pool=pool,
+        queue_name=queue_name,
+        burst=True,
+        handle_signals=False,
+        health_check_key=f"{queue_name}:health",
+    )
+    job_id = f"m1-arq-{uuid.uuid4().hex[:8]}"
+    try:
+        job = await pool.enqueue_job(
+            "health_ping_job", "m1-audit", _job_id=job_id, _queue_name=queue_name
+        )
+        assert job is not None
+        await worker.async_run()
+        result = await job.result(timeout=5)
+        assert result == {"status": "ok", "echo": "m1-audit"}
+    finally:
+        await pool.delete(queue_name, f"{queue_name}:health", f"arq:result:{job_id}")
+        await pool.aclose()

@@ -1,5 +1,6 @@
 """Complete M1 Authentication, Session, Recovery, and Google OAuth business logic."""
 
+import asyncio
 import json
 import uuid
 from dataclasses import dataclass
@@ -32,6 +33,7 @@ from atlas.auth.security import (
     generate_pkce_pair,
     hash_password,
     hash_token,
+    hmac_identifier,
     needs_password_rehash,
     normalize_email,
     validate_password_strength,
@@ -47,12 +49,15 @@ from atlas.core.errors import (
     ServiceUnavailableError,
     ValidationError,
 )
-from atlas.email.base import EmailProvider
+from atlas.core.logging import get_logger
+from atlas.email.base import EmailDeliveryError, EmailMessage, EmailProvider
 from atlas.email.templates import (
     build_password_reset_email,
     build_security_alert_email,
     build_verification_email,
 )
+
+logger = get_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -89,12 +94,46 @@ class AuthService:
         settings: Settings,
         email_provider: EmailProvider,
         google_client: GoogleOAuthClientProtocol,
+        email_retry_attempts: int = 2,
+        email_retry_delay_seconds: float = 0.05,
     ) -> None:
         self._db = db
         self._redis = redis
         self._settings = settings
         self._email = email_provider
         self._google = google_client
+        self._email_retry_attempts = max(1, email_retry_attempts)
+        self._email_retry_delay_seconds = max(0.0, email_retry_delay_seconds)
+
+    async def _send_email_best_effort(self, message: EmailMessage, *, context: str) -> bool:
+        """Send email with bounded retries without allowing delivery errors to mask auth state."""
+        hmac_key = self._settings.rate_limit_hmac_key or self._settings.jwt_secret_key
+        recipient_id = hmac_identifier(str(message.to), hmac_key)
+        for attempt in range(1, self._email_retry_attempts + 1):
+            try:
+                await self._email.send_email(message)
+                return True
+            except EmailDeliveryError as exc:
+                if attempt < self._email_retry_attempts:
+                    logger.warning(
+                        "email_delivery_retrying",
+                        context=context,
+                        attempt=attempt,
+                        max_attempts=self._email_retry_attempts,
+                        recipient_id=recipient_id,
+                        error=str(exc),
+                    )
+                    if self._email_retry_delay_seconds > 0:
+                        await asyncio.sleep(self._email_retry_delay_seconds)
+                else:
+                    logger.error(
+                        "email_delivery_failed",
+                        context=context,
+                        attempts=self._email_retry_attempts,
+                        recipient_id=recipient_id,
+                        error=str(exc),
+                    )
+        return False
 
     async def _issue_session_and_tokens(
         self,
@@ -196,8 +235,9 @@ class AuthService:
         )
         await self._db.commit()
 
-        await self._email.send_email(
-            build_verification_email(user.email, raw_verify_token, self._settings.frontend_url)
+        await self._send_email_best_effort(
+            build_verification_email(user.email, raw_verify_token, self._settings.frontend_url),
+            context="auth.register.verification",
         )
         return token_pair
 
@@ -244,7 +284,12 @@ class AuthService:
             )
 
         if not verify_password(password, user.password_hash):
-            user.failed_login_attempts += 1
+            await self._db.execute(
+                sa.update(User)
+                .where(User.id == user.id)
+                .values(failed_login_attempts=User.failed_login_attempts + 1)
+            )
+            await self._db.refresh(user)
             if user.failed_login_attempts >= self._settings.auth_max_failed_login_attempts:
                 user.locked_until = now + timedelta(minutes=self._settings.auth_lockout_minutes)
                 await AuditService.record(
@@ -294,7 +339,9 @@ class AuthService:
         now = datetime.now(UTC)
         token_digest = hash_token(raw_refresh_token)
         session_row = await self._db.scalar(
-            sa.select(UserSession).where(UserSession.refresh_token_hash == token_digest)
+            sa.select(UserSession)
+            .where(UserSession.refresh_token_hash == token_digest)
+            .with_for_update()
         )
         if session_row is None:
             raise AuthenticationError(
@@ -326,12 +373,13 @@ class AuthService:
                 metadata={"family_id": str(session_row.family_id)},
             )
             await self._db.commit()
-            await self._email.send_email(
+            await self._send_email_best_effort(
                 build_security_alert_email(
                     user.email,
                     "Refresh token reuse was detected on your account. "
                     "All sessions in that login family were revoked.",
-                )
+                ),
+                context="auth.refresh_token_reuse_alert",
             )
             raise AuthenticationError(
                 message="Refresh token reuse detected. Please sign in again.",
@@ -533,8 +581,9 @@ class AuthService:
         )
         await self._db.commit()
 
-        await self._email.send_email(
-            build_verification_email(user.email, raw_token, self._settings.frontend_url)
+        await self._send_email_best_effort(
+            build_verification_email(user.email, raw_token, self._settings.frontend_url),
+            context="auth.resend_verification",
         )
 
     async def forgot_password(self, *, email: str, meta: RequestMetadata) -> None:
@@ -570,8 +619,9 @@ class AuthService:
         )
         await self._db.commit()
 
-        await self._email.send_email(
-            build_password_reset_email(user.email, raw_token, self._settings.frontend_url)
+        await self._send_email_best_effort(
+            build_password_reset_email(user.email, raw_token, self._settings.frontend_url),
+            context="auth.forgot_password",
         )
 
     async def reset_password(
@@ -617,11 +667,12 @@ class AuthService:
         )
         await self._db.commit()
 
-        await self._email.send_email(
+        await self._send_email_best_effort(
             build_security_alert_email(
                 user.email,
                 "Your ATLAS account password was reset and all active sessions were signed out.",
-            )
+            ),
+            context="auth.password_reset_alert",
         )
 
     async def change_password(
@@ -662,11 +713,12 @@ class AuthService:
         )
         await self._db.commit()
 
-        await self._email.send_email(
+        await self._send_email_best_effort(
             build_security_alert_email(
                 user.email,
                 "Your ATLAS password was changed. Other active sessions were signed out.",
-            )
+            ),
+            context="auth.password_changed_alert",
         )
 
     async def oauth_google_start(
@@ -747,7 +799,9 @@ class AuthService:
                     message="This Google account is already linked to another user.",
                     code="OAUTH_IDENTITY_CONFLICT",
                 )
+            newly_linked = False
             if existing_identity is None:
+                newly_linked = True
                 self._db.add(
                     OAuthIdentity(
                         user_id=user.id,
@@ -766,16 +820,18 @@ class AuthService:
                     user_agent=meta.user_agent,
                     metadata={"provider": "google"},
                 )
-                await self._email.send_email(
-                    build_security_alert_email(
-                        user.email,
-                        f"A Google account ({norm_email}) was linked to your ATLAS profile.",
-                    )
-                )
             session_row, token_pair = await self._issue_session_and_tokens(
                 user=user, auth_method="google", meta=meta
             )
             await self._db.commit()
+            if newly_linked:
+                await self._send_email_best_effort(
+                    build_security_alert_email(
+                        user.email,
+                        f"A Google account ({norm_email}) was linked to your ATLAS profile.",
+                    ),
+                    context="auth.oauth_linked_alert",
+                )
             return token_pair
 
         if existing_identity is not None:

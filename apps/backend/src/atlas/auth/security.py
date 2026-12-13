@@ -90,6 +90,12 @@ def hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
+def hmac_identifier(value: str, secret_key: str) -> str:
+    """Return a keyed HMAC-SHA256 identifier prefix for normalized email/PII rate-limit keys."""
+    normalized = normalize_email(value).encode("utf-8")
+    return hmac.new(secret_key.encode("utf-8"), normalized, hashlib.sha256).hexdigest()[:24]
+
+
 @dataclass(frozen=True)
 class AccessTokenClaims:
     user_id: uuid.UUID

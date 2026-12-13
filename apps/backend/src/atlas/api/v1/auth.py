@@ -33,6 +33,7 @@ from atlas.auth.schemas import (
 from atlas.auth.security import (
     clear_auth_cookies,
     extract_refresh_token_with_csrf_check,
+    hmac_identifier,
     set_auth_cookies,
 )
 from atlas.auth.service import AuthService, user_to_profile
@@ -42,9 +43,16 @@ from atlas.core.rate_limit import RateLimiter
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-def _client_key(request: Request, suffix: str) -> str:
-    host = request.client.host if request.client else "unknown"
+def _client_key(request: Request, suffix: str, settings: Settings) -> str:
+    meta = extract_request_metadata(request, settings=settings)
+    host = meta.ip_address or "unknown"
     return f"auth:{suffix}:{host}"
+
+
+def _email_key(email: str, suffix: str, settings: Settings) -> str:
+    secret = settings.rate_limit_hmac_key or settings.jwt_secret_key
+    digest = hmac_identifier(email, secret)
+    return f"auth:{suffix}:email:{digest}"
 
 
 @router.post(
@@ -61,11 +69,11 @@ async def register(
     settings: Settings = Depends(get_app_settings),
 ) -> TokenPairResponse:
     await limiter.check(
-        _client_key(request, "register"),
+        _client_key(request, "register", settings),
         settings.rate_limit_auth_requests,
         settings.rate_limit_auth_window_seconds,
     )
-    meta = extract_request_metadata(request, payload.device_name)
+    meta = extract_request_metadata(request, payload.device_name, settings=settings)
     token_pair = await service.register(
         email=str(payload.email),
         password=payload.password,
@@ -86,11 +94,16 @@ async def login(
     settings: Settings = Depends(get_app_settings),
 ) -> TokenPairResponse:
     await limiter.check(
-        _client_key(request, "login"),
+        _client_key(request, "login", settings),
         settings.rate_limit_auth_requests,
         settings.rate_limit_auth_window_seconds,
     )
-    meta = extract_request_metadata(request, payload.device_name)
+    await limiter.check(
+        _email_key(str(payload.email), "login", settings),
+        settings.rate_limit_auth_requests,
+        settings.rate_limit_auth_window_seconds,
+    )
+    meta = extract_request_metadata(request, payload.device_name, settings=settings)
     token_pair = await service.login(
         email=str(payload.email),
         password=payload.password,
@@ -110,14 +123,14 @@ async def refresh(
     settings: Settings = Depends(get_app_settings),
 ) -> TokenPairResponse:
     await limiter.check(
-        _client_key(request, "refresh"),
+        _client_key(request, "refresh", settings),
         settings.rate_limit_auth_requests,
         settings.rate_limit_auth_window_seconds,
     )
     raw_refresh = extract_refresh_token_with_csrf_check(
         request, payload.refresh_token if payload else None, settings
     )
-    meta = extract_request_metadata(request)
+    meta = extract_request_metadata(request, settings=settings)
     token_pair = await service.refresh(raw_refresh_token=raw_refresh, meta=meta)
     set_auth_cookies(response, token_pair.refresh_token, settings)
     return token_pair
@@ -136,7 +149,7 @@ async def logout(
         cookie_refresh = request.cookies.get(settings.refresh_cookie_name)
         if cookie_refresh:
             extract_refresh_token_with_csrf_check(request, None, settings)
-    meta = extract_request_metadata(request)
+    meta = extract_request_metadata(request, settings=settings)
     await service.logout(user_id=auth.user.id, session_id=auth.session.id, meta=meta)
     clear_auth_cookies(response, settings)
     return MessageResponse(message="Signed out successfully.")
@@ -150,7 +163,7 @@ async def logout_all(
     service: AuthService = Depends(get_auth_service),
     settings: Settings = Depends(get_app_settings),
 ) -> MessageResponse:
-    meta = extract_request_metadata(request)
+    meta = extract_request_metadata(request, settings=settings)
     revoked = await service.logout_all(user_id=auth.user.id, meta=meta)
     clear_auth_cookies(response, settings)
     return MessageResponse(message=f"Signed out of {revoked} active session(s).")
@@ -170,11 +183,11 @@ async def verify_email(
     settings: Settings = Depends(get_app_settings),
 ) -> UserProfileResponse:
     await limiter.check(
-        _client_key(request, "verify_email"),
+        _client_key(request, "verify_email", settings),
         settings.rate_limit_auth_requests,
         settings.rate_limit_auth_window_seconds,
     )
-    meta = extract_request_metadata(request)
+    meta = extract_request_metadata(request, settings=settings)
     return await service.verify_email(raw_token=payload.token, meta=meta)
 
 
@@ -187,11 +200,16 @@ async def resend_verification(
     settings: Settings = Depends(get_app_settings),
 ) -> MessageResponse:
     await limiter.check(
-        _client_key(request, "resend_verification"),
+        _client_key(request, "resend_verification", settings),
         settings.rate_limit_auth_requests,
         settings.rate_limit_auth_window_seconds,
     )
-    meta = extract_request_metadata(request)
+    await limiter.check(
+        _email_key(str(payload.email), "resend_verification", settings),
+        settings.rate_limit_auth_requests,
+        settings.rate_limit_auth_window_seconds,
+    )
+    meta = extract_request_metadata(request, settings=settings)
     await service.resend_verification(email=str(payload.email), meta=meta)
     return MessageResponse(
         message="If the account exists and is unverified, a verification email has been sent."
@@ -207,11 +225,16 @@ async def forgot_password(
     settings: Settings = Depends(get_app_settings),
 ) -> MessageResponse:
     await limiter.check(
-        _client_key(request, "forgot_password"),
+        _client_key(request, "forgot_password", settings),
         settings.rate_limit_auth_requests,
         settings.rate_limit_auth_window_seconds,
     )
-    meta = extract_request_metadata(request)
+    await limiter.check(
+        _email_key(str(payload.email), "forgot_password", settings),
+        settings.rate_limit_auth_requests,
+        settings.rate_limit_auth_window_seconds,
+    )
+    meta = extract_request_metadata(request, settings=settings)
     await service.forgot_password(email=str(payload.email), meta=meta)
     return MessageResponse(
         message="If an active account matches that email, a password reset link has been sent."
@@ -227,11 +250,11 @@ async def reset_password(
     settings: Settings = Depends(get_app_settings),
 ) -> MessageResponse:
     await limiter.check(
-        _client_key(request, "reset_password"),
+        _client_key(request, "reset_password", settings),
         settings.rate_limit_auth_requests,
         settings.rate_limit_auth_window_seconds,
     )
-    meta = extract_request_metadata(request)
+    meta = extract_request_metadata(request, settings=settings)
     await service.reset_password(
         raw_token=payload.token,
         new_password=payload.new_password,
@@ -246,8 +269,9 @@ async def change_password(
     request: Request,
     auth: AuthContext = Depends(get_current_auth_context),
     service: AuthService = Depends(get_auth_service),
+    settings: Settings = Depends(get_app_settings),
 ) -> MessageResponse:
-    meta = extract_request_metadata(request)
+    meta = extract_request_metadata(request, settings=settings)
     await service.change_password(
         user=auth.user,
         current_session_id=auth.session.id,
@@ -272,8 +296,9 @@ async def revoke_session(
     request: Request,
     auth: AuthContext = Depends(get_current_auth_context),
     service: AuthService = Depends(get_auth_service),
+    settings: Settings = Depends(get_app_settings),
 ) -> MessageResponse:
-    meta = extract_request_metadata(request)
+    meta = extract_request_metadata(request, settings=settings)
     await service.revoke_session(
         user_id=auth.user.id, target_session_id=session_id, meta=meta
     )
@@ -289,7 +314,7 @@ async def oauth_google_start(
     settings: Settings = Depends(get_app_settings),
 ) -> OAuthStartResponse:
     await limiter.check(
-        _client_key(request, "oauth_start"),
+        _client_key(request, "oauth_start", settings),
         settings.rate_limit_auth_requests,
         settings.rate_limit_auth_window_seconds,
     )
@@ -307,11 +332,11 @@ async def oauth_google_callback(
     settings: Settings = Depends(get_app_settings),
 ) -> TokenPairResponse:
     await limiter.check(
-        _client_key(request, "oauth_callback"),
+        _client_key(request, "oauth_callback", settings),
         settings.rate_limit_auth_requests,
         settings.rate_limit_auth_window_seconds,
     )
-    meta = extract_request_metadata(request, device_name="google-oauth")
+    meta = extract_request_metadata(request, device_name="google-oauth", settings=settings)
     token_pair = await service.oauth_google_callback(code=code, state=state, meta=meta)
     set_auth_cookies(response, token_pair.refresh_token, settings)
     return token_pair
@@ -331,7 +356,8 @@ async def unlink_oauth_identity(
     request: Request,
     auth: AuthContext = Depends(get_current_auth_context),
     service: AuthService = Depends(get_auth_service),
+    settings: Settings = Depends(get_app_settings),
 ) -> MessageResponse:
-    meta = extract_request_metadata(request)
+    meta = extract_request_metadata(request, settings=settings)
     await service.unlink_oauth_identity(user=auth.user, provider=provider, meta=meta)
     return MessageResponse(message=f"{provider} identity unlinked.")
