@@ -1,0 +1,56 @@
+# ATLAS — Autonomous Task and Learning Agent System
+
+ATLAS is a hybrid autonomous AI agent platform built as a **Modular Monolith + Execution Workers** with a custom orchestration runtime, persistent DAG workflows, adaptive autonomy policies, and hybrid local/cloud execution.
+
+See [docs/ATLAS_TECHNICAL_BLUEPRINT.md](docs/ATLAS_TECHNICAL_BLUEPRINT.md) for the complete architecture specification and [docs/architecture/m1-foundation.md](docs/architecture/m1-foundation.md) for Milestone 1 details.
+
+## Prerequisites
+
+- **Docker Desktop (with WSL2 on Windows)** for PostgreSQL (`pgvector/pgvector:pg17`) and Redis (`redis:7-alpine`)
+- **Python 3.13** and **`uv`** (`0.13+`)
+- **Node.js 22/24+** and **`pnpm`** (`11+`)
+
+## Quick Start (M1 — Foundation)
+
+1. **Configure environment variables:**
+   Copy `.env.example` to `.env` and fill in secrets (`JWT_SECRET_KEY`, optional `GEMINI_API_KEY`, `RESEND_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`).
+
+2. **Start PostgreSQL and Redis via Docker Compose:**
+   *(Docker PostgreSQL binds to host port `5433` by default via `POSTGRES_PORT` to avoid conflicting with any local PostgreSQL service on `5432`.)*
+   ```powershell
+   docker compose -f infra/docker-compose.yml up -d
+   ```
+
+3. **Install backend dependencies & run migrations:**
+   ```powershell
+   uv sync --directory apps/backend
+   uv run --directory apps/backend alembic upgrade head
+   ```
+
+4. **Start the FastAPI backend (`:8000`):**
+   ```powershell
+   uv run --directory apps/backend uvicorn atlas.main:app --reload --port 8000
+   ```
+
+5. **Install JS/TS dependencies & start Web (`:3000`) or Desktop:**
+   ```powershell
+   pnpm install
+   pnpm --filter @atlas/web dev
+   # or for Electron desktop:
+   pnpm --filter @atlas/desktop dev
+   ```
+
+## Running Tests
+
+```powershell
+# Backend lint & tests
+uv run --directory apps/backend ruff check src tests
+uv run --directory apps/backend pytest -v
+
+# Shared types, Web, and Desktop tests & builds
+pnpm --filter @atlas/shared-types typecheck
+pnpm --filter @atlas/web test
+pnpm --filter @atlas/web build
+pnpm --filter @atlas/desktop test
+pnpm --filter @atlas/desktop build
+```

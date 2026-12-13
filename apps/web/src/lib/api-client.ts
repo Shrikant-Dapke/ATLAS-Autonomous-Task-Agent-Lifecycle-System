@@ -1,0 +1,198 @@
+import type {
+  ApiErrorEnvelope,
+  ChangePasswordRequest,
+  ForgotPasswordRequest,
+  HealthResponse,
+  LoginRequest,
+  MessageResponse,
+  OAuthIdentityInfo,
+  OAuthStartResponse,
+  ReadyResponse,
+  RegisterRequest,
+  ResendVerificationRequest,
+  ResetPasswordRequest,
+  SessionInfo,
+  TokenPairResponse,
+  UserProfile,
+  VerifyEmailRequest,
+} from "@atlas/shared-types";
+
+export class AtlasApiError extends Error {
+  readonly code: string;
+  readonly status: number;
+  readonly requestId: string;
+  readonly details: Record<string, unknown>;
+
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    requestId = "unknown",
+    details: Record<string, unknown> = {},
+  ) {
+    super(message);
+    this.name = "AtlasApiError";
+    this.status = status;
+    this.code = code;
+    this.requestId = requestId;
+    this.details = details;
+  }
+}
+
+export function getDefaultApiBaseUrl(): string {
+  return process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
+}
+
+export class AtlasApiClient {
+  private readonly baseUrl: string;
+  private readonly fetchFn: typeof fetch;
+
+  constructor(baseUrl: string = getDefaultApiBaseUrl(), fetchFn: typeof fetch = fetch) {
+    this.baseUrl = baseUrl.replace(/\/+$/, "");
+    this.fetchFn = fetchFn;
+  }
+
+  private async request<T>(
+    path: string,
+    options: {
+      method?: string;
+      body?: unknown;
+      accessToken?: string | null;
+    } = {},
+  ): Promise<T> {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+    };
+    if (options.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
+    if (options.accessToken) {
+      headers.Authorization = `Bearer ${options.accessToken}`;
+    }
+
+    const res = await this.fetchFn(`${this.baseUrl}${path}`, {
+      method: options.method ?? "GET",
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      credentials: "include",
+    });
+
+    const text = await res.text();
+    const parsed = text ? (JSON.parse(text) as unknown) : null;
+
+    if (!res.ok) {
+      const envelope = parsed as Partial<ApiErrorEnvelope> | null;
+      if (envelope?.error) {
+        throw new AtlasApiError(
+          res.status,
+          envelope.error.code,
+          envelope.error.message,
+          envelope.error.request_id,
+          envelope.error.details ?? {},
+        );
+      }
+      throw new AtlasApiError(res.status, `HTTP_${res.status}`, res.statusText || "Request failed");
+    }
+
+    return parsed as T;
+  }
+
+  health(): Promise<HealthResponse> {
+    return this.request<HealthResponse>("/health");
+  }
+
+  ready(): Promise<ReadyResponse> {
+    return this.request<ReadyResponse>("/ready");
+  }
+
+  register(payload: RegisterRequest): Promise<TokenPairResponse> {
+    return this.request<TokenPairResponse>("/auth/register", { method: "POST", body: payload });
+  }
+
+  login(payload: LoginRequest): Promise<TokenPairResponse> {
+    return this.request<TokenPairResponse>("/auth/login", { method: "POST", body: payload });
+  }
+
+  refresh(refreshToken?: string): Promise<TokenPairResponse> {
+    return this.request<TokenPairResponse>("/auth/refresh", {
+      method: "POST",
+      body: refreshToken ? { refresh_token: refreshToken } : {},
+    });
+  }
+
+  logout(accessToken: string, refreshToken?: string): Promise<MessageResponse> {
+    return this.request<MessageResponse>("/auth/logout", {
+      method: "POST",
+      accessToken,
+      body: refreshToken ? { refresh_token: refreshToken } : {},
+    });
+  }
+
+  logoutAll(accessToken: string): Promise<MessageResponse> {
+    return this.request<MessageResponse>("/auth/logout-all", {
+      method: "POST",
+      accessToken,
+    });
+  }
+
+  me(accessToken: string): Promise<UserProfile> {
+    return this.request<UserProfile>("/auth/me", { accessToken });
+  }
+
+  verifyEmail(payload: VerifyEmailRequest): Promise<UserProfile> {
+    return this.request<UserProfile>("/auth/verify-email", { method: "POST", body: payload });
+  }
+
+  resendVerification(payload: ResendVerificationRequest): Promise<MessageResponse> {
+    return this.request<MessageResponse>("/auth/resend-verification", {
+      method: "POST",
+      body: payload,
+    });
+  }
+
+  forgotPassword(payload: ForgotPasswordRequest): Promise<MessageResponse> {
+    return this.request<MessageResponse>("/auth/forgot-password", {
+      method: "POST",
+      body: payload,
+    });
+  }
+
+  resetPassword(payload: ResetPasswordRequest): Promise<MessageResponse> {
+    return this.request<MessageResponse>("/auth/reset-password", {
+      method: "POST",
+      body: payload,
+    });
+  }
+
+  changePassword(accessToken: string, payload: ChangePasswordRequest): Promise<MessageResponse> {
+    return this.request<MessageResponse>("/auth/change-password", {
+      method: "POST",
+      accessToken,
+      body: payload,
+    });
+  }
+
+  listSessions(accessToken: string): Promise<SessionInfo[]> {
+    return this.request<SessionInfo[]>("/auth/sessions", { accessToken });
+  }
+
+  revokeSession(accessToken: string, sessionId: string): Promise<MessageResponse> {
+    return this.request<MessageResponse>(`/auth/sessions/${encodeURIComponent(sessionId)}`, {
+      method: "DELETE",
+      accessToken,
+    });
+  }
+
+  startGoogleOAuth(accessToken?: string | null): Promise<OAuthStartResponse> {
+    return this.request<OAuthStartResponse>("/auth/oauth/google/start", { accessToken });
+  }
+
+  completeGoogleOAuth(code: string, state: string): Promise<TokenPairResponse> {
+    const qs = new URLSearchParams({ code, state }).toString();
+    return this.request<TokenPairResponse>(`/auth/oauth/google/callback?${qs}`);
+  }
+
+  listOAuthIdentities(accessToken: string): Promise<OAuthIdentityInfo[]> {
+    return this.request<OAuthIdentityInfo[]>("/auth/oauth/identities", { accessToken });
+  }
+}

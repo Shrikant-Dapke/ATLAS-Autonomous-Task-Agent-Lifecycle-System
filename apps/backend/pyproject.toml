@@ -1,0 +1,55 @@
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "atlas-backend"
+version = "0.1.0"
+description = "ATLAS Autonomous Task and Learning Agent System - Backend Modular Monolith"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "alembic>=1.14.0",
+    "argon2-cffi>=23.1.0",
+    "arq>=0.26.3",
+    "asyncpg>=0.30.0",
+    "fastapi>=0.115.8",
+    "google-genai>=1.5.0",
+    "httpx>=0.28.1",
+    "pydantic[email]>=2.10.6",
+    "pydantic-settings>=2.7.1",
+    "PyJWT>=2.10.1",
+    "redis>=5.2.1",
+    "sqlalchemy[asyncio]>=2.0.38",
+    "structlog>=25.1.0",
+    "uvicorn[standard]>=0.34.0",
+]
+
+[dependency-groups]
+dev = [
+    "aiosqlite>=0.21.0",
+    "fakeredis>=2.27.0",
+    "pytest>=8.3.4",
+    "pytest-asyncio>=0.25.3",
+    "ruff>=0.9.6",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/atlas"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "live_llm: tests requiring live LLM API credentials",
+    "integration: tests requiring live PostgreSQL and Redis services",
+]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["B008"]

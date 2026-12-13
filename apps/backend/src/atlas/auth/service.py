@@ -1,0 +1,942 @@
+"""Complete M1 Authentication, Session, Recovery, and Google OAuth business logic."""
+
+import json
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+import sqlalchemy as sa
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from atlas.audit.service import AuditService
+from atlas.auth.models import (
+    EmailVerificationToken,
+    OAuthIdentity,
+    PasswordResetToken,
+    User,
+    UserSession,
+)
+from atlas.auth.oauth_google import GoogleOAuthClientProtocol, GoogleUserInfo
+from atlas.auth.schemas import (
+    OAuthIdentityResponse,
+    OAuthStartResponse,
+    SessionInfoResponse,
+    TokenPairResponse,
+    UserProfileResponse,
+)
+from atlas.auth.security import (
+    as_utc,
+    create_access_token,
+    generate_opaque_token,
+    generate_pkce_pair,
+    hash_password,
+    hash_token,
+    needs_password_rehash,
+    normalize_email,
+    validate_password_strength,
+    verify_password,
+)
+from atlas.core.config import Settings
+from atlas.core.errors import (
+    AccountLockedError,
+    AuthenticationError,
+    AuthorizationError,
+    ConflictError,
+    NotFoundError,
+    ServiceUnavailableError,
+    ValidationError,
+)
+from atlas.email.base import EmailProvider
+from atlas.email.templates import (
+    build_password_reset_email,
+    build_security_alert_email,
+    build_verification_email,
+)
+
+
+@dataclass(frozen=True)
+class RequestMetadata:
+    ip_address: str | None = None
+    user_agent: str | None = None
+    device_name: str | None = None
+
+
+def user_to_profile(user: User) -> UserProfileResponse:
+    return UserProfileResponse(
+        id=user.id,
+        email=user.email,
+        email_verified=user.email_verified,
+        email_verified_at=user.email_verified_at,
+        full_name=user.full_name,
+        avatar_url=user.avatar_url,
+        is_active=user.is_active,
+        has_password=user.password_hash is not None,
+        created_at=user.created_at,
+    )
+
+
+class AuthService:
+    """Orchestrates M1 authentication, session lifecycle, recovery, and Google OAuth."""
+
+    OAUTH_STATE_PREFIX = "oauth:google:state:"
+
+    def __init__(
+        self,
+        *,
+        db: AsyncSession,
+        redis: Redis | None,
+        settings: Settings,
+        email_provider: EmailProvider,
+        google_client: GoogleOAuthClientProtocol,
+    ) -> None:
+        self._db = db
+        self._redis = redis
+        self._settings = settings
+        self._email = email_provider
+        self._google = google_client
+
+    async def _issue_session_and_tokens(
+        self,
+        *,
+        user: User,
+        auth_method: str,
+        meta: RequestMetadata,
+        family_id: uuid.UUID | None = None,
+    ) -> tuple[UserSession, TokenPairResponse]:
+        now = datetime.now(UTC)
+        raw_refresh = generate_opaque_token(32)
+        refresh_hash = hash_token(raw_refresh)
+
+        session_row = UserSession(
+            user_id=user.id,
+            family_id=family_id or uuid.uuid4(),
+            refresh_token_hash=refresh_hash,
+            device_name=meta.device_name,
+            user_agent=meta.user_agent,
+            ip_address=meta.ip_address,
+            auth_method=auth_method,
+            last_used_at=now,
+            expires_at=now + timedelta(days=self._settings.refresh_token_expire_days),
+        )
+        self._db.add(session_row)
+        await self._db.flush()
+
+        access_token, expires_in = create_access_token(user.id, session_row.id, self._settings)
+        return session_row, TokenPairResponse(
+            access_token=access_token,
+            refresh_token=raw_refresh,
+            expires_in=expires_in,
+            session_id=session_row.id,
+            user=user_to_profile(user),
+        )
+
+    async def _revoke_all_user_sessions(
+        self, user_id: uuid.UUID, reason: str, exclude_session_id: uuid.UUID | None = None
+    ) -> int:
+        now = datetime.now(UTC)
+        stmt = (
+            sa.update(UserSession)
+            .where(UserSession.user_id == user_id, UserSession.revoked_at.is_(None))
+        )
+        if exclude_session_id is not None:
+            stmt = stmt.where(UserSession.id != exclude_session_id)
+        stmt = stmt.values(revoked_at=now, revoke_reason=reason)
+        result = await self._db.execute(stmt)
+        return int(result.rowcount or 0)
+
+    async def register(
+        self,
+        *,
+        email: str,
+        password: str,
+        full_name: str | None,
+        meta: RequestMetadata,
+    ) -> TokenPairResponse:
+        norm_email = normalize_email(email)
+        validate_password_strength(password)
+
+        existing = await self._db.scalar(sa.select(User).where(User.email == norm_email))
+        if existing is not None:
+            raise ConflictError(
+                message="An account with this email already exists.",
+                code="EMAIL_ALREADY_REGISTERED",
+            )
+
+        user = User(
+            email=norm_email,
+            email_verified=False,
+            password_hash=hash_password(password),
+            full_name=full_name.strip() if full_name else None,
+        )
+        self._db.add(user)
+        await self._db.flush()
+
+        raw_verify_token = generate_opaque_token(32)
+        verify_row = EmailVerificationToken(
+            user_id=user.id,
+            email=norm_email,
+            token_hash=hash_token(raw_verify_token),
+            expires_at=datetime.now(UTC)
+            + timedelta(hours=self._settings.email_verification_token_expire_hours),
+        )
+        self._db.add(verify_row)
+
+        session_row, token_pair = await self._issue_session_and_tokens(
+            user=user, auth_method="password", meta=meta
+        )
+        await AuditService.record(
+            self._db,
+            "auth.register",
+            user_id=user.id,
+            resource_type="user_session",
+            resource_id=session_row.id,
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+        )
+        await self._db.commit()
+
+        await self._email.send_email(
+            build_verification_email(user.email, raw_verify_token, self._settings.frontend_url)
+        )
+        return token_pair
+
+    async def login(
+        self, *, email: str, password: str, meta: RequestMetadata
+    ) -> TokenPairResponse:
+        norm_email = normalize_email(email)
+        now = datetime.now(UTC)
+
+        user = await self._db.scalar(sa.select(User).where(User.email == norm_email))
+        if user is None:
+            verify_password(password, None)
+            await AuditService.record(
+                self._db,
+                "auth.login_failed",
+                status="failure",
+                ip_address=meta.ip_address,
+                user_agent=meta.user_agent,
+                metadata={"reason": "unknown_account"},
+            )
+            await self._db.commit()
+            raise AuthenticationError(
+                message="Invalid email or password.", code="INVALID_CREDENTIALS"
+            )
+
+        if not user.is_active:
+            raise AuthorizationError(
+                message="Account is disabled.", code="ACCOUNT_DISABLED"
+            )
+
+        locked_until = as_utc(user.locked_until)
+        if locked_until is not None and locked_until > now:
+            await AuditService.record(
+                self._db,
+                "auth.login_blocked_locked",
+                user_id=user.id,
+                status="failure",
+                ip_address=meta.ip_address,
+                user_agent=meta.user_agent,
+            )
+            await self._db.commit()
+            raise AccountLockedError(
+                details={"locked_until": locked_until.isoformat()},
+            )
+
+        if not verify_password(password, user.password_hash):
+            user.failed_login_attempts += 1
+            if user.failed_login_attempts >= self._settings.auth_max_failed_login_attempts:
+                user.locked_until = now + timedelta(minutes=self._settings.auth_lockout_minutes)
+                await AuditService.record(
+                    self._db,
+                    "auth.account_locked",
+                    user_id=user.id,
+                    status="failure",
+                    ip_address=meta.ip_address,
+                    user_agent=meta.user_agent,
+                    metadata={"failed_attempts": user.failed_login_attempts},
+                )
+            else:
+                await AuditService.record(
+                    self._db,
+                    "auth.login_failed",
+                    user_id=user.id,
+                    status="failure",
+                    ip_address=meta.ip_address,
+                    user_agent=meta.user_agent,
+                )
+            await self._db.commit()
+            raise AuthenticationError(
+                message="Invalid email or password.", code="INVALID_CREDENTIALS"
+            )
+
+        user.failed_login_attempts = 0
+        user.locked_until = None
+        if user.password_hash and needs_password_rehash(user.password_hash):
+            user.password_hash = hash_password(password)
+
+        session_row, token_pair = await self._issue_session_and_tokens(
+            user=user, auth_method="password", meta=meta
+        )
+        await AuditService.record(
+            self._db,
+            "auth.login",
+            user_id=user.id,
+            resource_type="user_session",
+            resource_id=session_row.id,
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+        )
+        await self._db.commit()
+        return token_pair
+
+    async def refresh(self, *, raw_refresh_token: str, meta: RequestMetadata) -> TokenPairResponse:
+        now = datetime.now(UTC)
+        token_digest = hash_token(raw_refresh_token)
+        session_row = await self._db.scalar(
+            sa.select(UserSession).where(UserSession.refresh_token_hash == token_digest)
+        )
+        if session_row is None:
+            raise AuthenticationError(
+                message="Invalid refresh token.", code="INVALID_REFRESH_TOKEN"
+            )
+
+        user = await self._db.scalar(sa.select(User).where(User.id == session_row.user_id))
+        if user is None or not user.is_active:
+            raise AuthenticationError(message="Account unavailable.", code="INVALID_REFRESH_TOKEN")
+
+        if session_row.revoked_at is not None:
+            await self._db.execute(
+                sa.update(UserSession)
+                .where(
+                    UserSession.family_id == session_row.family_id,
+                    UserSession.revoked_at.is_(None),
+                )
+                .values(revoked_at=now, revoke_reason="refresh_token_reuse_detected")
+            )
+            await AuditService.record(
+                self._db,
+                "auth.refresh_token_reuse",
+                user_id=user.id,
+                resource_type="user_session",
+                resource_id=session_row.id,
+                ip_address=meta.ip_address,
+                user_agent=meta.user_agent,
+                status="failure",
+                metadata={"family_id": str(session_row.family_id)},
+            )
+            await self._db.commit()
+            await self._email.send_email(
+                build_security_alert_email(
+                    user.email,
+                    "Refresh token reuse was detected on your account. "
+                    "All sessions in that login family were revoked.",
+                )
+            )
+            raise AuthenticationError(
+                message="Refresh token reuse detected. Please sign in again.",
+                code="TOKEN_REUSE_DETECTED",
+            )
+
+        expires_at = as_utc(session_row.expires_at)
+        if expires_at is None or expires_at <= now:
+            session_row.revoked_at = now
+            session_row.revoke_reason = "expired"
+            await self._db.commit()
+            raise AuthenticationError(
+                message="Refresh token expired.", code="REFRESH_TOKEN_EXPIRED"
+            )
+
+        new_session, token_pair = await self._issue_session_and_tokens(
+            user=user,
+            auth_method=session_row.auth_method,
+            meta=meta,
+            family_id=session_row.family_id,
+        )
+        session_row.revoked_at = now
+        session_row.revoke_reason = "rotated"
+        session_row.last_used_at = now
+        session_row.replaced_by_session_id = new_session.id
+
+        await AuditService.record(
+            self._db,
+            "auth.refresh",
+            user_id=user.id,
+            resource_type="user_session",
+            resource_id=new_session.id,
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+        )
+        await self._db.commit()
+        return token_pair
+
+    async def logout(
+        self, *, user_id: uuid.UUID, session_id: uuid.UUID, meta: RequestMetadata
+    ) -> None:
+        now = datetime.now(UTC)
+        session_row = await self._db.scalar(
+            sa.select(UserSession).where(
+                UserSession.id == session_id, UserSession.user_id == user_id
+            )
+        )
+        if session_row is not None and session_row.revoked_at is None:
+            session_row.revoked_at = now
+            session_row.revoke_reason = "logout"
+
+        await AuditService.record(
+            self._db,
+            "auth.logout",
+            user_id=user_id,
+            resource_type="user_session",
+            resource_id=session_id,
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+        )
+        await self._db.commit()
+
+    async def logout_all(self, *, user_id: uuid.UUID, meta: RequestMetadata) -> int:
+        revoked_count = await self._revoke_all_user_sessions(user_id, "logout_all")
+        await AuditService.record(
+            self._db,
+            "auth.logout_all",
+            user_id=user_id,
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+            metadata={"revoked_sessions": revoked_count},
+        )
+        await self._db.commit()
+        return revoked_count
+
+    async def list_sessions(
+        self, *, user_id: uuid.UUID, current_session_id: uuid.UUID
+    ) -> list[SessionInfoResponse]:
+        rows = (
+            await self._db.scalars(
+                sa.select(UserSession)
+                .where(UserSession.user_id == user_id)
+                .order_by(UserSession.created_at.desc())
+            )
+        ).all()
+        return [
+            SessionInfoResponse(
+                id=row.id,
+                device_name=row.device_name,
+                user_agent=row.user_agent,
+                ip_address=row.ip_address,
+                auth_method=row.auth_method,
+                created_at=row.created_at,
+                last_used_at=row.last_used_at,
+                expires_at=row.expires_at,
+                revoked_at=row.revoked_at,
+                revoke_reason=row.revoke_reason,
+                is_current=row.id == current_session_id,
+            )
+            for row in rows
+        ]
+
+    async def revoke_session(
+        self, *, user_id: uuid.UUID, target_session_id: uuid.UUID, meta: RequestMetadata
+    ) -> None:
+        session_row = await self._db.scalar(
+            sa.select(UserSession).where(
+                UserSession.id == target_session_id, UserSession.user_id == user_id
+            )
+        )
+        if session_row is None:
+            raise NotFoundError(message="Session not found.", code="SESSION_NOT_FOUND")
+
+        if session_row.revoked_at is None:
+            session_row.revoked_at = datetime.now(UTC)
+            session_row.revoke_reason = "revoked_by_user"
+
+        await AuditService.record(
+            self._db,
+            "auth.session_revoked",
+            user_id=user_id,
+            resource_type="user_session",
+            resource_id=target_session_id,
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+        )
+        await self._db.commit()
+
+    async def verify_email(self, *, raw_token: str, meta: RequestMetadata) -> UserProfileResponse:
+        now = datetime.now(UTC)
+        digest = hash_token(raw_token)
+        token_row = await self._db.scalar(
+            sa.select(EmailVerificationToken).where(EmailVerificationToken.token_hash == digest)
+        )
+        if token_row is None or token_row.used_at is not None:
+            raise AuthenticationError(
+                message="Invalid or already used verification token.",
+                code="INVALID_VERIFICATION_TOKEN",
+            )
+
+        expires_at = as_utc(token_row.expires_at)
+        if expires_at is None or expires_at <= now:
+            raise AuthenticationError(
+                message="Verification token has expired.",
+                code="VERIFICATION_TOKEN_EXPIRED",
+            )
+
+        user = await self._db.scalar(sa.select(User).where(User.id == token_row.user_id))
+        if user is None:
+            raise NotFoundError(message="User not found.", code="USER_NOT_FOUND")
+
+        token_row.used_at = now
+        user.email_verified = True
+        user.email_verified_at = now
+
+        await AuditService.record(
+            self._db,
+            "auth.email_verified",
+            user_id=user.id,
+            resource_type="email_verification_token",
+            resource_id=token_row.id,
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+        )
+        await self._db.commit()
+        return user_to_profile(user)
+
+    async def resend_verification(self, *, email: str, meta: RequestMetadata) -> None:
+        norm_email = normalize_email(email)
+        user = await self._db.scalar(sa.select(User).where(User.email == norm_email))
+        if user is None or not user.is_active or user.email_verified:
+            return
+
+        now = datetime.now(UTC)
+        await self._db.execute(
+            sa.update(EmailVerificationToken)
+            .where(
+                EmailVerificationToken.user_id == user.id,
+                EmailVerificationToken.used_at.is_(None),
+            )
+            .values(used_at=now)
+        )
+
+        raw_token = generate_opaque_token(32)
+        token_row = EmailVerificationToken(
+            user_id=user.id,
+            email=user.email,
+            token_hash=hash_token(raw_token),
+            expires_at=now
+            + timedelta(hours=self._settings.email_verification_token_expire_hours),
+        )
+        self._db.add(token_row)
+        await AuditService.record(
+            self._db,
+            "auth.verification_resent",
+            user_id=user.id,
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+        )
+        await self._db.commit()
+
+        await self._email.send_email(
+            build_verification_email(user.email, raw_token, self._settings.frontend_url)
+        )
+
+    async def forgot_password(self, *, email: str, meta: RequestMetadata) -> None:
+        norm_email = normalize_email(email)
+        user = await self._db.scalar(sa.select(User).where(User.email == norm_email))
+        if user is None or not user.is_active:
+            return
+
+        now = datetime.now(UTC)
+        await self._db.execute(
+            sa.update(PasswordResetToken)
+            .where(
+                PasswordResetToken.user_id == user.id,
+                PasswordResetToken.used_at.is_(None),
+            )
+            .values(used_at=now)
+        )
+
+        raw_token = generate_opaque_token(32)
+        reset_row = PasswordResetToken(
+            user_id=user.id,
+            token_hash=hash_token(raw_token),
+            expires_at=now + timedelta(minutes=self._settings.password_reset_token_expire_minutes),
+            requested_ip=meta.ip_address,
+        )
+        self._db.add(reset_row)
+        await AuditService.record(
+            self._db,
+            "auth.password_reset_requested",
+            user_id=user.id,
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+        )
+        await self._db.commit()
+
+        await self._email.send_email(
+            build_password_reset_email(user.email, raw_token, self._settings.frontend_url)
+        )
+
+    async def reset_password(
+        self, *, raw_token: str, new_password: str, meta: RequestMetadata
+    ) -> None:
+        validate_password_strength(new_password)
+        now = datetime.now(UTC)
+        digest = hash_token(raw_token)
+
+        reset_row = await self._db.scalar(
+            sa.select(PasswordResetToken).where(PasswordResetToken.token_hash == digest)
+        )
+        if reset_row is None or reset_row.used_at is not None:
+            raise AuthenticationError(
+                message="Invalid or already used password reset token.",
+                code="INVALID_RESET_TOKEN",
+            )
+
+        expires_at = as_utc(reset_row.expires_at)
+        if expires_at is None or expires_at <= now:
+            raise AuthenticationError(
+                message="Password reset token has expired.",
+                code="RESET_TOKEN_EXPIRED",
+            )
+
+        user = await self._db.scalar(sa.select(User).where(User.id == reset_row.user_id))
+        if user is None or not user.is_active:
+            raise NotFoundError(message="Account not available.", code="USER_NOT_FOUND")
+
+        reset_row.used_at = now
+        user.password_hash = hash_password(new_password)
+        user.failed_login_attempts = 0
+        user.locked_until = None
+        revoked = await self._revoke_all_user_sessions(user.id, "password_reset")
+
+        await AuditService.record(
+            self._db,
+            "auth.password_reset_completed",
+            user_id=user.id,
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+            metadata={"revoked_sessions": revoked},
+        )
+        await self._db.commit()
+
+        await self._email.send_email(
+            build_security_alert_email(
+                user.email,
+                "Your ATLAS account password was reset and all active sessions were signed out.",
+            )
+        )
+
+    async def change_password(
+        self,
+        *,
+        user: User,
+        current_session_id: uuid.UUID,
+        current_password: str | None,
+        new_password: str,
+        meta: RequestMetadata,
+    ) -> None:
+        validate_password_strength(new_password)
+
+        if user.password_hash is not None:
+            if not current_password or not verify_password(current_password, user.password_hash):
+                raise AuthenticationError(
+                    message="Current password is incorrect.",
+                    code="INVALID_CURRENT_PASSWORD",
+                )
+            if verify_password(new_password, user.password_hash):
+                raise ValidationError(
+                    message="New password must differ from current password.",
+                    code="PASSWORD_UNCHANGED",
+                )
+
+        user.password_hash = hash_password(new_password)
+        revoked = await self._revoke_all_user_sessions(
+            user.id, "password_changed", exclude_session_id=current_session_id
+        )
+
+        await AuditService.record(
+            self._db,
+            "auth.password_changed",
+            user_id=user.id,
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+            metadata={"revoked_other_sessions": revoked},
+        )
+        await self._db.commit()
+
+        await self._email.send_email(
+            build_security_alert_email(
+                user.email,
+                "Your ATLAS password was changed. Other active sessions were signed out.",
+            )
+        )
+
+    async def oauth_google_start(
+        self, *, link_user_id: uuid.UUID | None = None
+    ) -> OAuthStartResponse:
+        if self._redis is None:
+            raise ServiceUnavailableError(
+                message="Redis is required for OAuth state management.",
+                code="REDIS_UNAVAILABLE",
+            )
+
+        state = generate_opaque_token(24)
+        nonce = generate_opaque_token(24)
+        code_verifier, code_challenge = generate_pkce_pair()
+
+        payload = json.dumps(
+            {
+                "code_verifier": code_verifier,
+                "nonce": nonce,
+                "link_user_id": str(link_user_id) if link_user_id else None,
+            }
+        )
+        await self._redis.set(
+            f"{self.OAUTH_STATE_PREFIX}{state}",
+            payload,
+            ex=self._settings.oauth_state_ttl_seconds,
+        )
+
+        auth_url = self._google.build_authorization_url(
+            state=state,
+            code_challenge=code_challenge,
+            nonce=nonce,
+        )
+        return OAuthStartResponse(authorization_url=auth_url, state=state)
+
+    async def oauth_google_callback(
+        self, *, code: str, state: str, meta: RequestMetadata
+    ) -> TokenPairResponse:
+        if self._redis is None:
+            raise ServiceUnavailableError(
+                message="Redis is required for OAuth state validation.",
+                code="REDIS_UNAVAILABLE",
+            )
+
+        state_key = f"{self.OAUTH_STATE_PREFIX}{state}"
+        raw_state = await self._redis.getdel(state_key)
+        if not raw_state:
+            raise AuthenticationError(
+                message="Invalid or expired OAuth state.", code="INVALID_OAUTH_STATE"
+            )
+
+        state_data = json.loads(raw_state)
+        code_verifier = str(state_data["code_verifier"])
+        expected_nonce = str(state_data["nonce"])
+        link_user_id_raw = state_data.get("link_user_id")
+        link_user_id = uuid.UUID(link_user_id_raw) if link_user_id_raw else None
+
+        google_user: GoogleUserInfo = await self._google.exchange_code_and_verify(
+            code=code,
+            code_verifier=code_verifier,
+            expected_nonce=expected_nonce,
+        )
+        norm_email = normalize_email(str(google_user.email))
+
+        existing_identity = await self._db.scalar(
+            sa.select(OAuthIdentity).where(
+                OAuthIdentity.provider == "google",
+                OAuthIdentity.provider_user_id == google_user.sub,
+            )
+        )
+
+        if link_user_id is not None:
+            user = await self._db.scalar(sa.select(User).where(User.id == link_user_id))
+            if user is None or not user.is_active:
+                raise NotFoundError(message="Target user not found.", code="USER_NOT_FOUND")
+            if existing_identity is not None and existing_identity.user_id != user.id:
+                raise ConflictError(
+                    message="This Google account is already linked to another user.",
+                    code="OAUTH_IDENTITY_CONFLICT",
+                )
+            if existing_identity is None:
+                self._db.add(
+                    OAuthIdentity(
+                        user_id=user.id,
+                        provider="google",
+                        provider_user_id=google_user.sub,
+                        email=norm_email,
+                        email_verified=google_user.email_verified,
+                        profile_json=google_user.model_dump(mode="json"),
+                    )
+                )
+                await AuditService.record(
+                    self._db,
+                    "auth.oauth_linked",
+                    user_id=user.id,
+                    ip_address=meta.ip_address,
+                    user_agent=meta.user_agent,
+                    metadata={"provider": "google"},
+                )
+                await self._email.send_email(
+                    build_security_alert_email(
+                        user.email,
+                        f"A Google account ({norm_email}) was linked to your ATLAS profile.",
+                    )
+                )
+            session_row, token_pair = await self._issue_session_and_tokens(
+                user=user, auth_method="google", meta=meta
+            )
+            await self._db.commit()
+            return token_pair
+
+        if existing_identity is not None:
+            user = await self._db.scalar(
+                sa.select(User).where(User.id == existing_identity.user_id)
+            )
+            if user is None or not user.is_active:
+                raise AuthorizationError(message="Account unavailable.", code="ACCOUNT_DISABLED")
+            existing_identity.email = norm_email
+            existing_identity.email_verified = google_user.email_verified
+            existing_identity.profile_json = google_user.model_dump(mode="json")
+
+            session_row, token_pair = await self._issue_session_and_tokens(
+                user=user, auth_method="google", meta=meta
+            )
+            await AuditService.record(
+                self._db,
+                "auth.oauth_login",
+                user_id=user.id,
+                resource_type="user_session",
+                resource_id=session_row.id,
+                ip_address=meta.ip_address,
+                user_agent=meta.user_agent,
+                metadata={"provider": "google"},
+            )
+            await self._db.commit()
+            return token_pair
+
+        if not google_user.email_verified:
+            raise AuthorizationError(
+                message="Google account email must be verified to sign in.",
+                code="OAUTH_EMAIL_UNVERIFIED",
+            )
+
+        existing_user = await self._db.scalar(sa.select(User).where(User.email == norm_email))
+        if existing_user is not None:
+            if not existing_user.email_verified:
+                await AuditService.record(
+                    self._db,
+                    "auth.oauth_link_blocked",
+                    user_id=existing_user.id,
+                    status="failure",
+                    ip_address=meta.ip_address,
+                    user_agent=meta.user_agent,
+                    metadata={"provider": "google", "reason": "local_email_unverified"},
+                )
+                await self._db.commit()
+                raise ConflictError(
+                    message=(
+                        "An unverified account with this email already exists. "
+                        "Verify your email and sign in with password before linking Google."
+                    ),
+                    code="OAUTH_ACCOUNT_LINK_REQUIRED",
+                )
+
+            if not existing_user.is_active:
+                raise AuthorizationError(message="Account is disabled.", code="ACCOUNT_DISABLED")
+
+            self._db.add(
+                OAuthIdentity(
+                    user_id=existing_user.id,
+                    provider="google",
+                    provider_user_id=google_user.sub,
+                    email=norm_email,
+                    email_verified=True,
+                    profile_json=google_user.model_dump(mode="json"),
+                )
+            )
+            if not existing_user.full_name and google_user.name:
+                existing_user.full_name = google_user.name
+            if not existing_user.avatar_url and google_user.picture:
+                existing_user.avatar_url = google_user.picture
+
+            session_row, token_pair = await self._issue_session_and_tokens(
+                user=existing_user, auth_method="google", meta=meta
+            )
+            await AuditService.record(
+                self._db,
+                "auth.oauth_linked",
+                user_id=existing_user.id,
+                resource_type="user_session",
+                resource_id=session_row.id,
+                ip_address=meta.ip_address,
+                user_agent=meta.user_agent,
+                metadata={"provider": "google", "auto_linked_verified": True},
+            )
+            await self._db.commit()
+            return token_pair
+
+        new_user = User(
+            email=norm_email,
+            email_verified=True,
+            email_verified_at=datetime.now(UTC),
+            password_hash=None,
+            full_name=google_user.name,
+            avatar_url=google_user.picture,
+        )
+        self._db.add(new_user)
+        await self._db.flush()
+
+        self._db.add(
+            OAuthIdentity(
+                user_id=new_user.id,
+                provider="google",
+                provider_user_id=google_user.sub,
+                email=norm_email,
+                email_verified=True,
+                profile_json=google_user.model_dump(mode="json"),
+            )
+        )
+        session_row, token_pair = await self._issue_session_and_tokens(
+            user=new_user, auth_method="google", meta=meta
+        )
+        await AuditService.record(
+            self._db,
+            "auth.oauth_register",
+            user_id=new_user.id,
+            resource_type="user_session",
+            resource_id=session_row.id,
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+            metadata={"provider": "google"},
+        )
+        await self._db.commit()
+        return token_pair
+
+    async def list_oauth_identities(self, *, user_id: uuid.UUID) -> list[OAuthIdentityResponse]:
+        rows = (
+            await self._db.scalars(
+                sa.select(OAuthIdentity)
+                .where(OAuthIdentity.user_id == user_id)
+                .order_by(OAuthIdentity.created_at.asc())
+            )
+        ).all()
+        return [OAuthIdentityResponse.model_validate(row) for row in rows]
+
+    async def unlink_oauth_identity(
+        self, *, user: User, provider: str, meta: RequestMetadata
+    ) -> None:
+        identities = (
+            await self._db.scalars(sa.select(OAuthIdentity).where(OAuthIdentity.user_id == user.id))
+        ).all()
+        target = next((item for item in identities if item.provider == provider), None)
+        if target is None:
+            raise NotFoundError(
+                message=f"No {provider} identity linked.", code="OAUTH_IDENTITY_NOT_FOUND"
+            )
+
+        if user.password_hash is None and len(identities) <= 1:
+            raise ConflictError(
+                message="Set a password before unlinking your only sign-in method.",
+                code="CANNOT_UNLINK_LAST_AUTH_METHOD",
+            )
+
+        await self._db.delete(target)
+        await AuditService.record(
+            self._db,
+            "auth.oauth_unlinked",
+            user_id=user.id,
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+            metadata={"provider": provider},
+        )
+        await self._db.commit()

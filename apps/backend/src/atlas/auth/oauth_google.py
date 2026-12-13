@@ -1,0 +1,166 @@
+"""Google OAuth 2.0 client with PKCE and ID token verification."""
+
+from typing import Any, Protocol
+from urllib.parse import urlencode
+
+import httpx
+from google.auth.transport import requests as google_requests
+from google.oauth2 import id_token as google_id_token
+from pydantic import BaseModel, EmailStr
+
+from atlas.core.config import Settings
+from atlas.core.errors import AuthenticationError, ServiceUnavailableError
+
+
+class GoogleUserInfo(BaseModel):
+    """Verified identity claims extracted from Google ID Token."""
+
+    sub: str
+    email: EmailStr
+    email_verified: bool
+    name: str | None = None
+    picture: str | None = None
+    nonce: str | None = None
+
+
+class GoogleOAuthClientProtocol(Protocol):
+    """Protocol for Google OAuth exchange & ID verification (enables clean testing)."""
+
+    def build_authorization_url(
+        self,
+        *,
+        state: str,
+        code_challenge: str,
+        nonce: str,
+        redirect_uri: str | None = None,
+    ) -> str:
+        ...
+
+    async def exchange_code_and_verify(
+        self,
+        *,
+        code: str,
+        code_verifier: str,
+        expected_nonce: str,
+        redirect_uri: str | None = None,
+    ) -> GoogleUserInfo:
+        ...
+
+
+class GoogleOAuthClient:
+    """Real Google OAuth 2.0 Authorization Code + PKCE client."""
+
+    AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+    TOKEN_URL = "https://oauth2.googleapis.com/token"
+    VALID_ISSUERS = ("https://accounts.google.com", "accounts.google.com")
+
+    def __init__(self, settings: Settings, http_client: httpx.AsyncClient | None = None) -> None:
+        self._settings = settings
+        self._http_client = http_client
+
+    def _ensure_configured(self) -> None:
+        if not self._settings.google_client_id or not self._settings.google_client_secret:
+            raise ServiceUnavailableError(
+                message="Google OAuth is not configured on this server",
+                code="GOOGLE_OAUTH_NOT_CONFIGURED",
+            )
+
+    def build_authorization_url(
+        self,
+        *,
+        state: str,
+        code_challenge: str,
+        nonce: str,
+        redirect_uri: str | None = None,
+    ) -> str:
+        self._ensure_configured()
+        params = {
+            "client_id": self._settings.google_client_id,
+            "redirect_uri": redirect_uri or self._settings.google_redirect_uri,
+            "response_type": "code",
+            "scope": "openid email profile",
+            "state": state,
+            "nonce": nonce,
+            "code_challenge": code_challenge,
+            "code_challenge_method": "S256",
+            "access_type": "offline",
+            "prompt": "select_account",
+        }
+        return f"{self.AUTH_URL}?{urlencode(params)}"
+
+    async def exchange_code_and_verify(
+        self,
+        *,
+        code: str,
+        code_verifier: str,
+        expected_nonce: str,
+        redirect_uri: str | None = None,
+    ) -> GoogleUserInfo:
+        self._ensure_configured()
+        payload = {
+            "client_id": self._settings.google_client_id,
+            "client_secret": self._settings.google_client_secret,
+            "code": code,
+            "code_verifier": code_verifier,
+            "grant_type": "authorization_code",
+            "redirect_uri": redirect_uri or self._settings.google_redirect_uri,
+        }
+
+        try:
+            if self._http_client is not None:
+                token_resp = await self._http_client.post(self.TOKEN_URL, data=payload)
+            else:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    token_resp = await client.post(self.TOKEN_URL, data=payload)
+        except httpx.HTTPError as exc:
+            raise ServiceUnavailableError(
+                message="Unable to reach Google OAuth token endpoint",
+                code="OAUTH_PROVIDER_UNREACHABLE",
+            ) from exc
+
+        if token_resp.status_code >= 400:
+            raise AuthenticationError(
+                message="Google authorization code exchange failed",
+                code="OAUTH_EXCHANGE_FAILED",
+            )
+
+        token_data: dict[str, Any] = token_resp.json()
+        raw_id_token = token_data.get("id_token")
+        if not raw_id_token:
+            raise AuthenticationError(
+                message="Google response did not include an ID token",
+                code="OAUTH_MISSING_ID_TOKEN",
+            )
+
+        try:
+            claims = google_id_token.verify_oauth2_token(
+                raw_id_token,
+                google_requests.Request(),
+                self._settings.google_client_id,
+            )
+        except Exception as exc:
+            raise AuthenticationError(
+                message="Invalid Google ID token",
+                code="OAUTH_INVALID_ID_TOKEN",
+            ) from exc
+
+        if claims.get("iss") not in self.VALID_ISSUERS:
+            raise AuthenticationError(
+                message="Invalid Google token issuer",
+                code="OAUTH_INVALID_ISSUER",
+            )
+
+        if claims.get("nonce") != expected_nonce:
+            raise AuthenticationError(
+                message="OAuth nonce mismatch",
+                code="OAUTH_NONCE_MISMATCH",
+            )
+
+        return GoogleUserInfo(
+            sub=str(claims["sub"]),
+            email=claims["email"],
+            email_verified=bool(claims.get("email_verified", False)),
+            name=claims.get("name"),
+            picture=claims.get("picture"),
+            nonce=claims.get("nonce"),
+        )

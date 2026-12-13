@@ -1,0 +1,13 @@
+{
+  "name": "atlas-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@11.5.1",
+  "scripts": {
+    "typecheck": "pnpm -r typecheck",
+    "test:web": "pnpm --filter @atlas/web test",
+    "test:desktop": "pnpm --filter @atlas/desktop test",
+    "build:web": "pnpm --filter @atlas/web build",
+    "build:desktop": "pnpm --filter @atlas/desktop build"
+  }
+}
