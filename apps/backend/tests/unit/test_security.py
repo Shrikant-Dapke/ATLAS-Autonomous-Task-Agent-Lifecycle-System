@@ -134,7 +134,7 @@ def test_enforce_desktop_transport_rejects_browser_headers_and_missing_header() 
     )
     enforce_desktop_transport(valid_req)  # type: ignore[arg-type]
 
-    for browser_header in ("Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Cookie"):
+    for browser_header in ("Origin", "Sec-Fetch-Site", "Sec-Fetch-Dest", "Cookie"):
         bad_req = SimpleNamespace(
             headers=Headers(
                 {

@@ -71,7 +71,7 @@ export class AtlasApiClient {
 
   constructor(
     baseUrl: string = getDefaultApiBaseUrl(),
-    fetchFn: typeof fetch = fetch,
+    fetchFn: typeof fetch = (input, init) => globalThis.fetch(input, init),
     cookieSource?: () => string,
   ) {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
@@ -108,7 +108,9 @@ export class AtlasApiClient {
       Object.assign(headers, this.getCsrfHeader());
     }
 
-    const res = await this.fetchFn(`${this.baseUrl}${path}`, {
+    // Invoke fetchFn as an unbound function so browser window.fetch keeps its global receiver.
+    const fetchImpl = this.fetchFn;
+    const res = await fetchImpl(`${this.baseUrl}${path}`, {
       method: options.method ?? "GET",
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,

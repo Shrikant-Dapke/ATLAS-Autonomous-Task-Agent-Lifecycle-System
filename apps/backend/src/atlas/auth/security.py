@@ -161,10 +161,11 @@ def generate_pkce_pair() -> tuple[str, str]:
 
 DESKTOP_TRANSPORT_HEADER = "X-ATLAS-Desktop-Client"
 DESKTOP_TRANSPORT_VALUE = "electron-ipc"
+# Browser-enforced forbidden headers absent from non-browser Node/Electron fetch requests
+# (Note: Undici/Electron main-process fetch sets `sec-fetch-mode: cors`, never Origin/Site/Dest).
 BROWSER_FORBIDDEN_HEADERS = (
     "origin",
     "sec-fetch-site",
-    "sec-fetch-mode",
     "sec-fetch-dest",
     "sec-fetch-user",
     "cookie",

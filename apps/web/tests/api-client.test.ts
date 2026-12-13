@@ -157,4 +157,23 @@ describe("AtlasApiClient", () => {
       code: "HTTP_502",
     });
   });
+
+  it("invokes fetch without binding `this` to AtlasApiClient (avoids Window Illegal invocation)", async () => {
+    let seenThis: unknown = "unset";
+    async function strictWindowFetch(this: unknown): Promise<Response> {
+      seenThis = this;
+      if (this instanceof AtlasApiClient) {
+        throw new TypeError("Illegal invocation");
+      }
+      return new Response(
+        JSON.stringify({ status: "ok", service: "ATLAS", version: "0.1.0", environment: "test" }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    const client = new AtlasApiClient("/api/v1", strictWindowFetch as typeof fetch);
+    const health = await client.health();
+    expect(health.status).toBe("ok");
+    expect(seenThis).toBeUndefined();
+  });
 });

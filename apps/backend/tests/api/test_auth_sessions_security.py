@@ -238,7 +238,7 @@ async def test_desktop_channel_isolation_and_browser_origin_rejection(
     for forbidden_hdr, val in (
         ("Origin", "http://localhost:3000"),
         ("Sec-Fetch-Site", "same-origin"),
-        ("Sec-Fetch-Mode", "cors"),
+        ("Sec-Fetch-Dest", "empty"),
         ("Cookie", "atlas_csrf_token=abc"),
     ):
         res = await app_client.post(
