@@ -79,15 +79,20 @@ def get_auth_service(
 
 
 def extract_request_metadata(
-    request: Request, device_name: str | None = None
+    request: Request,
+    device_name: str | None = None,
+    settings: Settings | None = None,
 ) -> RequestMetadata:
+    peer_ip = request.client.host if request.client else None
+    cfg = settings or get_app_settings(request)
+    trusted = {ip.strip() for ip in cfg.trusted_proxy_ips if ip.strip()}
+
     forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        ip_address = forwarded.split(",")[0].strip()
-    elif request.client:
-        ip_address = request.client.host
+    if forwarded and peer_ip is not None and peer_ip in trusted:
+        ip_address = forwarded.split(",")[0].strip() or peer_ip
     else:
-        ip_address = None
+        ip_address = peer_ip
+
     return RequestMetadata(
         ip_address=ip_address,
         user_agent=request.headers.get("User-Agent"),

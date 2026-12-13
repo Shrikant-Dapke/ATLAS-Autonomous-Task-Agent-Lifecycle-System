@@ -1,5 +1,7 @@
 """Google OAuth 2.0 client with PKCE and ID token verification."""
 
+import asyncio
+from collections.abc import Callable
 from typing import Any, Protocol
 from urllib.parse import urlencode
 
@@ -54,9 +56,15 @@ class GoogleOAuthClient:
     TOKEN_URL = "https://oauth2.googleapis.com/token"
     VALID_ISSUERS = ("https://accounts.google.com", "accounts.google.com")
 
-    def __init__(self, settings: Settings, http_client: httpx.AsyncClient | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        http_client: httpx.AsyncClient | None = None,
+        id_token_verifier: Callable[[str, Any, str], dict[str, Any]] | None = None,
+    ) -> None:
         self._settings = settings
         self._http_client = http_client
+        self._id_token_verifier = id_token_verifier or google_id_token.verify_oauth2_token
 
     def _ensure_configured(self) -> None:
         if not self._settings.google_client_id or not self._settings.google_client_secret:
@@ -133,7 +141,8 @@ class GoogleOAuthClient:
             )
 
         try:
-            claims = google_id_token.verify_oauth2_token(
+            claims = await asyncio.to_thread(
+                self._id_token_verifier,
                 raw_id_token,
                 google_requests.Request(),
                 self._settings.google_client_id,

@@ -3,8 +3,10 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEFAULT_DEV_JWT_SECRET = "dev-only-insecure-secret-change-in-production-min-32-bytes"
 
 
 class Settings(BaseSettings):
@@ -32,7 +34,7 @@ class Settings(BaseSettings):
 
     # JWT & Session Security
     jwt_secret_key: str = Field(
-        default="dev-only-insecure-secret-change-in-production-min-32-bytes",
+        default=DEFAULT_DEV_JWT_SECRET,
         min_length=16,
     )
     jwt_algorithm: str = "HS256"
@@ -47,12 +49,14 @@ class Settings(BaseSettings):
     refresh_cookie_name: str = "atlas_refresh_token"
     csrf_cookie_name: str = "atlas_csrf_token"
 
-    # Brute-Force Lockout & Rate Limiting
+    # Brute-Force Lockout, Rate Limiting & Proxy Trust
     auth_max_failed_login_attempts: int = Field(default=5, ge=1, le=20)
     auth_lockout_minutes: int = Field(default=15, ge=1, le=1440)
     rate_limit_enabled: bool = True
     rate_limit_auth_requests: int = Field(default=20, ge=1)
     rate_limit_auth_window_seconds: int = Field(default=60, ge=1)
+    rate_limit_hmac_key: str = ""
+    trusted_proxy_ips: list[str] = Field(default_factory=list)
 
     # CORS & Frontend
     cors_origins: list[str] = Field(
@@ -80,6 +84,36 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_default_model: str = "gemini-2.5-flash"
     gemini_embedding_model: str = "text-embedding-004"
+
+    @model_validator(mode="after")
+    def validate_production_security(self) -> "Settings":
+        """Enforce non-default secrets, secure cookies, and safe CORS in staging/production."""
+        if self.app_env in ("staging", "production"):
+            secret_lower = self.jwt_secret_key.lower()
+            if (
+                self.jwt_secret_key == DEFAULT_DEV_JWT_SECRET
+                or "change-this" in secret_lower
+                or len(self.jwt_secret_key) < 32
+            ):
+                raise ValueError(
+                    "JWT_SECRET_KEY must be a unique >=32-character secret in staging/production."
+                )
+            if not self.cookie_secure:
+                raise ValueError("COOKIE_SECURE must be true in staging/production.")
+            if "*" in self.cors_origins:
+                raise ValueError(
+                    "CORS_ORIGINS cannot contain '*' when credentialed cookies are enabled."
+                )
+            if self.email_provider == "resend" and not self.resend_api_key.strip():
+                raise ValueError(
+                    "RESEND_API_KEY must be configured when EMAIL_PROVIDER=resend in "
+                    "staging/production."
+                )
+            if self.rate_limit_hmac_key and len(self.rate_limit_hmac_key) < 16:
+                raise ValueError(
+                    "RATE_LIMIT_HMAC_KEY must be at least 16 characters when explicitly set."
+                )
+        return self
 
 
 @lru_cache
