@@ -15,6 +15,7 @@ def utc_now() -> datetime:
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (sa.Index("idx_users_email", "email"),)
 
     id: Mapped[uuid.UUID] = mapped_column(
         sa.Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -59,6 +60,11 @@ class User(Base):
 
 class UserSession(Base):
     __tablename__ = "user_sessions"
+    __table_args__ = (
+        sa.Index("idx_user_sessions_user_id", "user_id"),
+        sa.Index("idx_user_sessions_family_id", "family_id"),
+        sa.Index("idx_user_sessions_expires_at", "expires_at"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         sa.Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -98,6 +104,7 @@ class UserSession(Base):
 
 class EmailVerificationToken(Base):
     __tablename__ = "email_verification_tokens"
+    __table_args__ = (sa.Index("idx_email_verification_user_id", "user_id"),)
 
     id: Mapped[uuid.UUID] = mapped_column(
         sa.Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -116,6 +123,7 @@ class EmailVerificationToken(Base):
 
 class PasswordResetToken(Base):
     __tablename__ = "password_reset_tokens"
+    __table_args__ = (sa.Index("idx_password_reset_user_id", "user_id"),)
 
     id: Mapped[uuid.UUID] = mapped_column(
         sa.Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -136,6 +144,7 @@ class OAuthIdentity(Base):
     __tablename__ = "oauth_identities"
     __table_args__ = (
         sa.UniqueConstraint("provider", "provider_user_id", name="uq_oauth_provider_user"),
+        sa.Index("idx_oauth_identities_user_id", "user_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

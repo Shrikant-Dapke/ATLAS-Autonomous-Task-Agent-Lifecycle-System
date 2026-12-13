@@ -11,6 +11,10 @@ from atlas.db.base import Base, JSONBCompat
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
+    __table_args__ = (
+        sa.Index("idx_audit_logs_user_created", "user_id", "created_at"),
+        sa.Index("idx_audit_logs_action", "action"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         sa.Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
