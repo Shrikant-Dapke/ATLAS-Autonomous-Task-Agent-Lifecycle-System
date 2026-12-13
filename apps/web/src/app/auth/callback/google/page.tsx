@@ -5,8 +5,6 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { AtlasApiClient } from "@/lib/api-client";
 
-const STORAGE_KEY = "atlas_m1_tokens";
-
 function GoogleCallbackInner() {
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -23,11 +21,7 @@ function GoogleCallbackInner() {
 
     void api
       .completeGoogleOAuth(code, state)
-      .then((pair) => {
-        window.localStorage.setItem(
-          STORAGE_KEY,
-          JSON.stringify({ accessToken: pair.access_token, refreshToken: pair.refresh_token }),
-        );
+      .then(() => {
         router.replace("/");
       })
       .catch((err: unknown) => {

@@ -10,9 +10,7 @@ import type {
   TokenPairResponse,
   UserProfile,
 } from "@atlas/shared-types";
-import { AtlasApiClient, AtlasApiError } from "@/lib/api-client";
-
-const STORAGE_KEY = "atlas_m1_tokens";
+import { AtlasApiClient } from "@/lib/api-client";
 
 export default function HomePage() {
   const api = useMemo(() => new AtlasApiClient(), []);
@@ -26,8 +24,8 @@ export default function HomePage() {
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
 
+  // Web access token lives in memory only; refresh_token stays in backend HttpOnly cookie.
   const [accessToken, setAccessToken] = useState<string | null>(null);
-  const [refreshToken, setRefreshToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [identities, setIdentities] = useState<OAuthIdentityInfo[]>([]);
@@ -42,20 +40,8 @@ export default function HomePage() {
     try {
       const h = await api.health();
       setHealth(h);
-      try {
-        const r = await api.ready();
-        setReady(r);
-      } catch (err) {
-        if (err instanceof AtlasApiError) {
-          setReady({
-            status: "degraded",
-            components: {
-              database: { status: "error" },
-              redis: { status: "error" },
-            },
-          });
-        }
-      }
+      const r = await api.ready();
+      setReady(r);
     } catch (err) {
       setHealth(null);
       setReady(null);
@@ -79,34 +65,22 @@ export default function HomePage() {
 
   useEffect(() => {
     void checkBackend();
-    const saved = window.localStorage.getItem(STORAGE_KEY);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved) as { accessToken?: string; refreshToken?: string };
-        if (parsed.accessToken) {
-          setAccessToken(parsed.accessToken);
-          setRefreshToken(parsed.refreshToken ?? null);
-          void loadAuthenticatedState(parsed.accessToken).catch(() => {
-            window.localStorage.removeItem(STORAGE_KEY);
-            setAccessToken(null);
-            setRefreshToken(null);
-            setUser(null);
-          });
-        }
-      } catch {
-        window.localStorage.removeItem(STORAGE_KEY);
-      }
-    }
-  }, [checkBackend, loadAuthenticatedState]);
+    void api
+      .refresh()
+      .then((pair) => {
+        setAccessToken(pair.access_token);
+        setUser(pair.user);
+        return loadAuthenticatedState(pair.access_token);
+      })
+      .catch(() => {
+        setAccessToken(null);
+        setUser(null);
+      });
+  }, [api, checkBackend, loadAuthenticatedState]);
 
-  const persistTokens = (pair: TokenPairResponse) => {
+  const applySessionTokens = (pair: TokenPairResponse) => {
     setAccessToken(pair.access_token);
-    setRefreshToken(pair.refresh_token);
     setUser(pair.user);
-    window.localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({ accessToken: pair.access_token, refreshToken: pair.refresh_token }),
-    );
   };
 
   const handleAuthSubmit = async (event: FormEvent) => {
@@ -127,7 +101,7 @@ export default function HomePage() {
               password,
               device_name: "Web Dashboard",
             });
-      persistTokens(pair);
+      applySessionTokens(pair);
       await loadAuthenticatedState(pair.access_token);
       setStatusMessage(
         mode === "register"
@@ -157,16 +131,26 @@ export default function HomePage() {
       if (allDevices) {
         await api.logoutAll(accessToken);
       } else {
-        await api.logout(accessToken, refreshToken ?? undefined);
+        await api.logout(accessToken);
       }
     } finally {
-      window.localStorage.removeItem(STORAGE_KEY);
       setAccessToken(null);
-      setRefreshToken(null);
       setUser(null);
       setSessions([]);
       setIdentities([]);
       setStatusMessage(allDevices ? "Signed out of all devices." : "Signed out.");
+    }
+  };
+
+  const handleUnlinkOAuth = async (provider: string) => {
+    if (!accessToken) return;
+    setErrorMessage(null);
+    try {
+      const res = await api.unlinkOAuthIdentity(accessToken, provider);
+      await loadAuthenticatedState(accessToken);
+      setStatusMessage(res.message);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to unlink OAuth identity");
     }
   };
 
@@ -371,12 +355,28 @@ export default function HomePage() {
                   <span className="text-amber-400">Email unverified</span>
                 )}
               </p>
-              <p className="mt-1 text-xs text-slate-500">
-                Linked OAuth:{" "}
-                {identities.length > 0
-                  ? identities.map((item) => item.provider).join(", ")
-                  : "None"}
-              </p>
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                <span>Linked OAuth:</span>
+                {identities.length > 0 ? (
+                  identities.map((item) => (
+                    <span
+                      key={item.id}
+                      className="inline-flex items-center gap-1.5 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200"
+                    >
+                      {item.provider}
+                      <button
+                        type="button"
+                        onClick={() => void handleUnlinkOAuth(item.provider)}
+                        className="text-rose-400 hover:text-rose-300"
+                      >
+                        Unlink
+                      </button>
+                    </span>
+                  ))
+                ) : (
+                  <span>None</span>
+                )}
+              </div>
             </div>
             <div className="flex flex-wrap gap-2">
               {!user.email_verified && (

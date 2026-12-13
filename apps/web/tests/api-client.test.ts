@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AtlasApiClient, AtlasApiError } from "../src/lib/api-client";
+import { AtlasApiClient, AtlasApiError, readCookie } from "../src/lib/api-client";
 
 describe("AtlasApiClient", () => {
   it("fetches health and sends bearer token on authenticated requests", async () => {
@@ -69,5 +69,69 @@ describe("AtlasApiClient", () => {
     } catch (err) {
       expect(err).toBeInstanceOf(AtlasApiError);
     }
+  });
+
+  it("attaches X-CSRF-Token from atlas_csrf_token cookie on cookie refresh and logout", async () => {
+    const seenHeaders: Array<Record<string, string>> = [];
+    const mockFetch: typeof fetch = async (_input, init) => {
+      seenHeaders.push((init?.headers as Record<string, string>) ?? {});
+      return new Response(JSON.stringify({ message: "ok" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    expect(readCookie("atlas_csrf_token", "foo=1; atlas_csrf_token=csrf%2Bval")).toBe("csrf+val");
+    expect(readCookie("missing", "foo=1")).toBeNull();
+
+    const client = new AtlasApiClient(
+      "http://localhost:8000/api/v1",
+      mockFetch,
+      () => "atlas_csrf_token=csrf-secret-xyz",
+    );
+    await client.refresh();
+    await client.logout("access-1");
+
+    expect(seenHeaders[0]["X-CSRF-Token"]).toBe("csrf-secret-xyz");
+    expect(seenHeaders[1]["X-CSRF-Token"]).toBe("csrf-secret-xyz");
+    expect(seenHeaders[1].Authorization).toBe("Bearer access-1");
+  });
+
+  it("preserves component-level /ready details on HTTP 503 and supports unlinkOAuthIdentity", async () => {
+    const calls: Array<{ url: string; method?: string; headers?: Record<string, string> }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      calls.push({
+        url: String(input),
+        method: init?.method,
+        headers: init?.headers as Record<string, string>,
+      });
+      if (String(input).endsWith("/ready")) {
+        return new Response(
+          JSON.stringify({
+            status: "degraded",
+            components: {
+              database: { status: "ok", detail: null },
+              redis: { status: "error", detail: "Connection refused" },
+            },
+          }),
+          { status: 503, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ message: "google identity unlinked." }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    const client = new AtlasApiClient("http://localhost:8000/api/v1", mockFetch);
+    const ready = await client.ready();
+    expect(ready.status).toBe("degraded");
+    expect(ready.components.database.status).toBe("ok");
+    expect(ready.components.redis.status).toBe("error");
+
+    const unlinked = await client.unlinkOAuthIdentity("access-1", "google");
+    expect(unlinked.message).toContain("unlinked");
+    expect(calls[1].method).toBe("DELETE");
+    expect(calls[1].url).toBe("http://localhost:8000/api/v1/auth/oauth/identities/google");
   });
 });

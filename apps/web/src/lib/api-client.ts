@@ -43,13 +43,46 @@ export function getDefaultApiBaseUrl(): string {
   return process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
 }
 
+export function readCookie(name: string, cookieString?: string): string | null {
+  const raw =
+    cookieString !== undefined
+      ? cookieString
+      : typeof document !== "undefined"
+        ? document.cookie
+        : "";
+  if (!raw) return null;
+  for (const part of raw.split(";")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const eqIndex = trimmed.indexOf("=");
+    if (eqIndex <= 0) continue;
+    const key = trimmed.slice(0, eqIndex).trim();
+    if (key === name) {
+      return decodeURIComponent(trimmed.slice(eqIndex + 1));
+    }
+  }
+  return null;
+}
+
 export class AtlasApiClient {
   private readonly baseUrl: string;
   private readonly fetchFn: typeof fetch;
+  private readonly cookieSource: (() => string) | undefined;
 
-  constructor(baseUrl: string = getDefaultApiBaseUrl(), fetchFn: typeof fetch = fetch) {
+  constructor(
+    baseUrl: string = getDefaultApiBaseUrl(),
+    fetchFn: typeof fetch = fetch,
+    cookieSource?: () => string,
+  ) {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
     this.fetchFn = fetchFn;
+    this.cookieSource = cookieSource;
+  }
+
+  private getCsrfHeader(): Record<string, string> {
+    const raw = this.cookieSource ? this.cookieSource() : undefined;
+    const csrfToken = readCookie("atlas_csrf_token", raw);
+    return csrfToken ? { "X-CSRF-Token": csrfToken } : {};
   }
 
   private async request<T>(
@@ -58,6 +91,8 @@ export class AtlasApiClient {
       method?: string;
       body?: unknown;
       accessToken?: string | null;
+      includeCsrf?: boolean;
+      allowStatuses?: number[];
     } = {},
   ): Promise<T> {
     const headers: Record<string, string> = {
@@ -68,6 +103,9 @@ export class AtlasApiClient {
     }
     if (options.accessToken) {
       headers.Authorization = `Bearer ${options.accessToken}`;
+    }
+    if (options.includeCsrf) {
+      Object.assign(headers, this.getCsrfHeader());
     }
 
     const res = await this.fetchFn(`${this.baseUrl}${path}`, {
@@ -80,7 +118,8 @@ export class AtlasApiClient {
     const text = await res.text();
     const parsed = text ? (JSON.parse(text) as unknown) : null;
 
-    if (!res.ok) {
+    const isAllowed = res.ok || Boolean(options.allowStatuses?.includes(res.status));
+    if (!isAllowed) {
       const envelope = parsed as Partial<ApiErrorEnvelope> | null;
       if (envelope?.error) {
         throw new AtlasApiError(
@@ -102,7 +141,7 @@ export class AtlasApiClient {
   }
 
   ready(): Promise<ReadyResponse> {
-    return this.request<ReadyResponse>("/ready");
+    return this.request<ReadyResponse>("/ready", { allowStatuses: [503] });
   }
 
   register(payload: RegisterRequest): Promise<TokenPairResponse> {
@@ -117,6 +156,7 @@ export class AtlasApiClient {
     return this.request<TokenPairResponse>("/auth/refresh", {
       method: "POST",
       body: refreshToken ? { refresh_token: refreshToken } : {},
+      includeCsrf: !refreshToken,
     });
   }
 
@@ -125,6 +165,7 @@ export class AtlasApiClient {
       method: "POST",
       accessToken,
       body: refreshToken ? { refresh_token: refreshToken } : {},
+      includeCsrf: !refreshToken,
     });
   }
 
@@ -194,5 +235,15 @@ export class AtlasApiClient {
 
   listOAuthIdentities(accessToken: string): Promise<OAuthIdentityInfo[]> {
     return this.request<OAuthIdentityInfo[]>("/auth/oauth/identities", { accessToken });
+  }
+
+  unlinkOAuthIdentity(accessToken: string, provider: string): Promise<MessageResponse> {
+    return this.request<MessageResponse>(
+      `/auth/oauth/identities/${encodeURIComponent(provider)}`,
+      {
+        method: "DELETE",
+        accessToken,
+      },
+    );
   }
 }
