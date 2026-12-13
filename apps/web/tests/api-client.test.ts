@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { AtlasApiClient, AtlasApiError, readCookie } from "../src/lib/api-client";
+import {
+  AtlasApiClient,
+  AtlasApiError,
+  getDefaultApiBaseUrl,
+  readCookie,
+} from "../src/lib/api-client";
 
 describe("AtlasApiClient", () => {
   it("fetches health and sends bearer token on authenticated requests", async () => {
@@ -133,5 +138,23 @@ describe("AtlasApiClient", () => {
     expect(unlinked.message).toContain("unlinked");
     expect(calls[1].method).toBe("DELETE");
     expect(calls[1].url).toBe("http://localhost:8000/api/v1/auth/oauth/identities/google");
+  });
+
+  it("uses same-origin /api/v1 base by default and handles non-JSON responses safely", async () => {
+    expect(getDefaultApiBaseUrl()).toBe("/api/v1");
+
+    const html502Fetch: typeof fetch = async () =>
+      new Response("<html><body>Bad Gateway</body></html>", {
+        status: 502,
+        statusText: "Bad Gateway",
+        headers: { "Content-Type": "text/html" },
+      });
+
+    const client = new AtlasApiClient(undefined, html502Fetch);
+    await expect(client.health()).rejects.toMatchObject({
+      name: "AtlasApiError",
+      status: 502,
+      code: "HTTP_502",
+    });
   });
 });

@@ -41,13 +41,16 @@ export interface UserProfile {
   created_at: string;
 }
 
-export interface TokenPairResponse {
+export interface WebAuthResponse {
   access_token: string;
-  refresh_token: string;
   token_type: "bearer";
   expires_in: number;
   session_id: string;
   user: UserProfile;
+}
+
+export interface TokenPairResponse extends WebAuthResponse {
+  refresh_token: string;
 }
 
 export interface MessageResponse {

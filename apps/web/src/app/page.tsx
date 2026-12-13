@@ -7,10 +7,16 @@ import type {
   OAuthIdentityInfo,
   ReadyResponse,
   SessionInfo,
-  TokenPairResponse,
   UserProfile,
+  WebAuthResponse,
 } from "@atlas/shared-types";
 import { AtlasApiClient } from "@/lib/api-client";
+import {
+  dedupeSilentRefresh,
+  getSilentRefreshGeneration,
+  resetSilentRefreshCache,
+  SilentRefreshAbortedError,
+} from "@/lib/auth-dedup";
 
 export default function HomePage() {
   const api = useMemo(() => new AtlasApiClient(), []);
@@ -64,21 +70,35 @@ export default function HomePage() {
   );
 
   useEffect(() => {
+    let cancelled = false;
+    const mountGen = getSilentRefreshGeneration();
+
     void checkBackend();
-    void api
-      .refresh()
+    void dedupeSilentRefresh(() => api.refresh())
       .then((pair) => {
+        if (cancelled || mountGen !== getSilentRefreshGeneration()) {
+          return;
+        }
         setAccessToken(pair.access_token);
         setUser(pair.user);
         return loadAuthenticatedState(pair.access_token);
       })
-      .catch(() => {
-        setAccessToken(null);
-        setUser(null);
+      .catch((err: unknown) => {
+        if (cancelled || err instanceof SilentRefreshAbortedError) {
+          return;
+        }
+        if (mountGen === getSilentRefreshGeneration()) {
+          setAccessToken(null);
+          setUser(null);
+        }
       });
+
+    return () => {
+      cancelled = true;
+    };
   }, [api, checkBackend, loadAuthenticatedState]);
 
-  const applySessionTokens = (pair: TokenPairResponse) => {
+  const applySessionTokens = (pair: WebAuthResponse) => {
     setAccessToken(pair.access_token);
     setUser(pair.user);
   };
@@ -87,6 +107,7 @@ export default function HomePage() {
     event.preventDefault();
     setErrorMessage(null);
     setStatusMessage(null);
+    resetSilentRefreshCache();
     try {
       const pair =
         mode === "register"
@@ -127,18 +148,42 @@ export default function HomePage() {
   const handleLogout = async (allDevices = false) => {
     if (!accessToken) return;
     setErrorMessage(null);
+    resetSilentRefreshCache();
+    let signoutError: string | null = null;
     try {
       if (allDevices) {
         await api.logoutAll(accessToken);
       } else {
         await api.logout(accessToken);
       }
+    } catch (err) {
+      // If access token expired right before clicking Sign Out, rotate once via cookie
+      // and retry logout so the server clears HttpOnly cookies cleanly.
+      try {
+        const refreshed = await api.refresh();
+        if (allDevices) {
+          await api.logoutAll(refreshed.access_token);
+        } else {
+          await api.logout(refreshed.access_token);
+        }
+      } catch (retryErr) {
+        signoutError =
+          retryErr instanceof Error
+            ? retryErr.message
+            : err instanceof Error
+              ? err.message
+              : "Sign out request failed";
+      }
     } finally {
       setAccessToken(null);
       setUser(null);
       setSessions([]);
       setIdentities([]);
-      setStatusMessage(allDevices ? "Signed out of all devices." : "Signed out.");
+      if (signoutError) {
+        setErrorMessage(signoutError);
+      } else {
+        setStatusMessage(allDevices ? "Signed out of all devices." : "Signed out.");
+      }
     }
   };
 

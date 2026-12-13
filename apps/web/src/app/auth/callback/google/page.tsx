@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { AtlasApiClient } from "@/lib/api-client";
+import { dedupeOneShotAction } from "@/lib/auth-dedup";
 
 function GoogleCallbackInner() {
   const searchParams = useSearchParams();
@@ -19,14 +20,24 @@ function GoogleCallbackInner() {
       return;
     }
 
-    void api
-      .completeGoogleOAuth(code, state)
+    let cancelled = false;
+    void dedupeOneShotAction(`oauth:google:${code}:${state}`, () =>
+      api.completeGoogleOAuth(code, state),
+    )
       .then(() => {
-        router.replace("/");
+        if (!cancelled) {
+          router.replace("/");
+        }
       })
       .catch((err: unknown) => {
-        setError(err instanceof Error ? err.message : "Google sign-in failed.");
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Google sign-in failed.");
+        }
       });
+
+    return () => {
+      cancelled = true;
+    };
   }, [api, router, searchParams]);
 
   return (

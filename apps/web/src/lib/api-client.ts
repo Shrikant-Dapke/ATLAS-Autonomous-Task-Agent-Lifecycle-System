@@ -12,9 +12,9 @@ import type {
   ResendVerificationRequest,
   ResetPasswordRequest,
   SessionInfo,
-  TokenPairResponse,
   UserProfile,
   VerifyEmailRequest,
+  WebAuthResponse,
 } from "@atlas/shared-types";
 
 export class AtlasApiError extends Error {
@@ -40,7 +40,7 @@ export class AtlasApiError extends Error {
 }
 
 export function getDefaultApiBaseUrl(): string {
-  return process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
+  return process.env.NEXT_PUBLIC_API_BASE_URL || "/api/v1";
 }
 
 export function readCookie(name: string, cookieString?: string): string | null {
@@ -116,11 +116,19 @@ export class AtlasApiClient {
     });
 
     const text = await res.text();
-    const parsed = text ? (JSON.parse(text) as unknown) : null;
+    let parsed: unknown = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as unknown;
+      } catch {
+        parsed = null;
+      }
+    }
 
     const isAllowed = res.ok || Boolean(options.allowStatuses?.includes(res.status));
     if (!isAllowed) {
-      const envelope = parsed as Partial<ApiErrorEnvelope> | null;
+      const envelope =
+        parsed && typeof parsed === "object" ? (parsed as Partial<ApiErrorEnvelope>) : null;
       if (envelope?.error) {
         throw new AtlasApiError(
           res.status,
@@ -130,7 +138,19 @@ export class AtlasApiClient {
           envelope.error.details ?? {},
         );
       }
-      throw new AtlasApiError(res.status, `HTTP_${res.status}`, res.statusText || "Request failed");
+      const fallbackMessage =
+        text && parsed === null
+          ? text.slice(0, 200)
+          : res.statusText || "Request failed";
+      throw new AtlasApiError(res.status, `HTTP_${res.status}`, fallbackMessage);
+    }
+
+    if (text && parsed === null) {
+      throw new AtlasApiError(
+        res.status,
+        "INVALID_JSON_RESPONSE",
+        "Server returned malformed JSON response.",
+      );
     }
 
     return parsed as T;
@@ -144,28 +164,28 @@ export class AtlasApiClient {
     return this.request<ReadyResponse>("/ready", { allowStatuses: [503] });
   }
 
-  register(payload: RegisterRequest): Promise<TokenPairResponse> {
-    return this.request<TokenPairResponse>("/auth/register", { method: "POST", body: payload });
+  register(payload: RegisterRequest): Promise<WebAuthResponse> {
+    return this.request<WebAuthResponse>("/auth/register", { method: "POST", body: payload });
   }
 
-  login(payload: LoginRequest): Promise<TokenPairResponse> {
-    return this.request<TokenPairResponse>("/auth/login", { method: "POST", body: payload });
+  login(payload: LoginRequest): Promise<WebAuthResponse> {
+    return this.request<WebAuthResponse>("/auth/login", { method: "POST", body: payload });
   }
 
-  refresh(refreshToken?: string): Promise<TokenPairResponse> {
-    return this.request<TokenPairResponse>("/auth/refresh", {
+  refresh(): Promise<WebAuthResponse> {
+    return this.request<WebAuthResponse>("/auth/refresh", {
       method: "POST",
-      body: refreshToken ? { refresh_token: refreshToken } : {},
-      includeCsrf: !refreshToken,
+      body: {},
+      includeCsrf: true,
     });
   }
 
-  logout(accessToken: string, refreshToken?: string): Promise<MessageResponse> {
+  logout(accessToken: string): Promise<MessageResponse> {
     return this.request<MessageResponse>("/auth/logout", {
       method: "POST",
       accessToken,
-      body: refreshToken ? { refresh_token: refreshToken } : {},
-      includeCsrf: !refreshToken,
+      body: {},
+      includeCsrf: true,
     });
   }
 
@@ -228,9 +248,9 @@ export class AtlasApiClient {
     return this.request<OAuthStartResponse>("/auth/oauth/google/start", { accessToken });
   }
 
-  completeGoogleOAuth(code: string, state: string): Promise<TokenPairResponse> {
+  completeGoogleOAuth(code: string, state: string): Promise<WebAuthResponse> {
     const qs = new URLSearchParams({ code, state }).toString();
-    return this.request<TokenPairResponse>(`/auth/oauth/google/callback?${qs}`);
+    return this.request<WebAuthResponse>(`/auth/oauth/google/callback?${qs}`);
   }
 
   listOAuthIdentities(accessToken: string): Promise<OAuthIdentityInfo[]> {

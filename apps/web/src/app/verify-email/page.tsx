@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { AtlasApiClient } from "@/lib/api-client";
+import { dedupeOneShotAction } from "@/lib/auth-dedup";
 
 function VerifyEmailInner() {
   const searchParams = useSearchParams();
@@ -16,17 +17,26 @@ function VerifyEmailInner() {
 
   useEffect(() => {
     if (!tokenParam) return;
+    let cancelled = false;
     setStatus("verifying");
-    void api
-      .verifyEmail({ token: tokenParam })
+    void dedupeOneShotAction(`verify-email:${tokenParam}`, () =>
+      api.verifyEmail({ token: tokenParam }),
+    )
       .then((user) => {
-        setStatus("done");
-        setMessage(`Email ${user.email} verified successfully.`);
+        if (!cancelled) {
+          setStatus("done");
+          setMessage(`Email ${user.email} verified successfully.`);
+        }
       })
       .catch((err: unknown) => {
-        setStatus("error");
-        setMessage(err instanceof Error ? err.message : "Verification failed.");
+        if (!cancelled) {
+          setStatus("error");
+          setMessage(err instanceof Error ? err.message : "Verification failed.");
+        }
       });
+    return () => {
+      cancelled = true;
+    };
   }, [api, tokenParam]);
 
   const handleManualVerify = async (e: React.FormEvent) => {
