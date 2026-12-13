@@ -1,6 +1,6 @@
 # ATLAS M1 — Foundation Architecture & Verification Specification
 
-**Status:** M1 Remediated & Verified (Live Docker PostgreSQL 17 + pgvector + Redis + ARQ + HTTP smoke verified; live external Gemini/Resend/Google API calls outstanding pending credentials)
+**Status:** M1 ON HOLD — Remediation Cycle 2 Complete Pending Final Independent Adversarial Audit (Live Docker PostgreSQL 17 + pgvector, Redis + ARQ, PostgreSQL concurrency suite, Playwright Chromium `next dev`/`next start` E2E, and packaged Windows Electron `.exe` E2E verified; live external Gemini/Resend/Google API calls outstanding pending credentials)
 **Primary Reference:** [ATLAS_TECHNICAL_BLUEPRINT.md](../ATLAS_TECHNICAL_BLUEPRINT.md)
 
 ## 1. M1 Scope & Architectural Decisions
@@ -30,6 +30,8 @@ ATLAS-Autonomous-Task-Agent-Lifecycle-System/
 │   └── docker-compose.yml
 ├── packages/
 │   └── shared-types/
+├── tests/
+│   └── e2e/              # Live Playwright Chromium (web) + packaged Windows Electron E2E suites
 └── apps/
     ├── backend/          # Python 3.13 + FastAPI + SQLAlchemy 2 + Alembic + ARQ
     ├── web/              # Next.js + TypeScript + Tailwind + Vitest
@@ -50,7 +52,8 @@ ATLAS-Autonomous-Task-Agent-Lifecycle-System/
 ## 4. M1 API Surface (`/api/v1`)
 
 - **Health:** `GET /health`, `GET /ready`
-- **Email/Password Auth:** `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `POST /auth/logout-all`, `GET /auth/me`
+- **Web Cookie Auth (`/api/v1/auth`):** `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `POST /auth/logout-all`, `GET /auth/me` (returns `WebAuthResponse` — never emits raw `refresh_token` in JSON; `/auth/refresh` accepts `HttpOnly` cookie + `X-CSRF-Token` only)
+- **Desktop IPC Token Auth (`/api/v1/auth/desktop`):** `POST /auth/desktop/register`, `POST /auth/desktop/login`, `POST /auth/desktop/refresh`, `POST /auth/desktop/logout` (returns `TokenPairResponse`, sets zero cookies, binds sessions with `auth_method="desktop_password"`, blocks browser forbidden headers `Origin`/`Sec-Fetch-Site`/`Sec-Fetch-Dest`/`Sec-Fetch-User`/`Cookie` with `403 DESKTOP_BROWSER_ORIGIN_FORBIDDEN`)
 - **Verification & Recovery:** `POST /auth/verify-email`, `POST /auth/resend-verification`, `POST /auth/forgot-password`, `POST /auth/reset-password`, `POST /auth/change-password`
 - **Sessions & Devices:** `GET /auth/sessions`, `DELETE /auth/sessions/{session_id}`
 - **Google OAuth 2.0:** `GET /auth/oauth/google/start`, `GET /auth/oauth/google/callback`, `GET /auth/oauth/identities`, `DELETE /auth/oauth/identities/{provider}`
@@ -71,16 +74,16 @@ All errors conform to the standard error envelope:
 ## 5. Security Controls
 
 - **Password Hashing:** Argon2id (`argon2-cffi`), dummy hash verification on unknown user emails to prevent timing side-channels.
-- **Production Config Guards:** `Settings.validate_production_security` rejects default/short `JWT_SECRET_KEY`, `COOKIE_SECURE=false`, wildcard CORS origins, and missing `RESEND_API_KEY` when `APP_ENV` is `staging` or `production`.
-- **Token Hygiene:** Refresh, verification, and reset tokens are cryptographically random (`secrets.token_urlsafe(32)`) and stored only as SHA-256 digests.
-- **Reuse Detection & Concurrency:** Refresh rotation uses row-level locking (`.with_for_update()`); replaying a rotated/revoked refresh token immediately revokes every session in the same `family_id`, logs `auth.refresh_token_reuse`, and dispatches a best-effort security alert email without masking `401 TOKEN_REUSE_DETECTED`.
+- **Production Config Guards:** `Settings.validate_production_security` enforces allowed JWT algorithms (`HS256`/`HS384`/`HS512`), validates `TRUSTED_PROXY_IPS` CIDRs, requires all-or-none Google OAuth credentials, enforces `COOKIE_SECURE=true` whenever `COOKIE_SAMESITE=none`, rejects `"*"`/`"null"`/wildcard CORS origins, and in `staging`/`production` rejects default/short/low-entropy `JWT_SECRET_KEY`, `APP_DEBUG=true`, `RATE_LIMIT_ENABLED=false`, plaintext `http://` CORS origins, `COOKIE_SECURE=false`, missing/weak/reused `RATE_LIMIT_HMAC_KEY`, and missing `RESEND_API_KEY`.
+- **Token Hygiene & Row-Level Locking:** Refresh, verification, and reset tokens are cryptographically random (`secrets.token_urlsafe(32)`) and stored only as SHA-256 digests. Refresh rotation, email verification, password reset, and lockout checks use row-level `.with_for_update()` locking plus `IntegrityError` handling (`409 EMAIL_ALREADY_REGISTERED` / `OAUTH_CONCURRENT_CONFLICT`); replaying a rotated/revoked refresh token immediately revokes every session in the same `family_id`, logs `auth.refresh_token_reuse`, and dispatches a best-effort security alert email without masking `401 TOKEN_REUSE_DETECTED`.
 - **Immediate Access Revocation:** Protected routes validate both JWT signature/expiry AND active unrevoked `user_sessions` row in DB.
-- **Google OAuth Safety:** Single-use Redis `state` + `nonce` + S256 PKCE (`600s` TTL), non-blocking `asyncio.to_thread` ID-token verification, rejection of unverified Google emails, and blocking automatic linking to an existing unverified local account (`409 OAUTH_ACCOUNT_LINK_REQUIRED`).
-- **Rate Limiting, Proxy Trust & Lockout:** Redis fixed-window rate limits keyed by both verified client IP (honoring `X-Forwarded-For` only from `TRUSTED_PROXY_IPS`) and keyed-HMAC normalized email identifiers (`RATE_LIMIT_HMAC_KEY`), plus atomic 5-failure account lockout (`15m`).
-- **Distinct Web vs. Desktop Auth Flows:**
-  - **Web (`apps/web`):** Keeps short-lived `access_token` in React memory only (zero `localStorage` tokens), relies on the backend-issued `HttpOnly` refresh cookie + `X-CSRF-Token` double-submit header for silent `/auth/refresh` and `/auth/logout`.
-  - **Desktop (`apps/desktop`):** Routes renderer API requests through a hardened main-process IPC proxy (`atlas:api-request`) enforcing method/path/header/body-size (`64 KiB`)/timeout (`10 s`) allowlists, zero browser cookies (`credentials: "omit"`), explicit Bearer + JSON `refresh_token` in memory only, `will-navigate` locking, and `contextIsolation` + `sandbox`.
-- **Email Fault Tolerance & Backend-Only Secrets:** `RESEND_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_CLIENT_SECRET`, and `JWT_SECRET_KEY` remain backend-only. Post-commit transactional/security emails use bounded retries (`_send_email_best_effort`) and structured error logging so transient email outages never mask committed auth/security operations.
+- **Google OAuth Safety:** Single-use Redis `state` (`getdel`) + `nonce` (`hmac.compare_digest`) + S256 PKCE (`600s` TTL) + browser-bound `HttpOnly; SameSite=Lax` `atlas_oauth_state` cookie (cleared on both callback success and callback error), non-blocking `asyncio.to_thread` ID-token verification bounded by a `10s` timeout and closed `requests.Session`, rejection of unverified Google emails, and blocking automatic linking to an existing unverified local account (`409 OAUTH_ACCOUNT_LINK_REQUIRED`).
+- **Atomic Rate Limiting, CIDR Proxy Trust & Lockout:** Redis fixed-window rate limits execute `SET nx ex` + `INCR` + `TTL` atomically in a transaction (`MULTI/EXEC`), failing closed (`503 RATE_LIMITER_UNAVAILABLE`) in `staging`/`production` on Redis outages. Keys use both verified client IP (socket peer trusted first; `X-Forwarded-For` walked right-to-left only when peer belongs to `TRUSTED_PROXY_IPS` CIDRs) and keyed-HMAC normalized email identifiers (domain-separated fallback in dev/test; distinct `RATE_LIMIT_HMAC_KEY` in prod), including `/auth/register`, `/auth/login`, `/auth/desktop/*`, and `/auth/change-password`.
+- **Strict Channel Isolation & Desktop Transport Model:**
+  - **Web (`apps/web`):** Uses Next.js same-origin `/api/v1/:path*` rewrite with host-only cookies by default (`COOKIE_DOMAIN` unset unless explicitly required for deployment), `clear_auth_cookies` with matching attributes, `WebAuthResponse` (no `refresh_token` field in JSON regardless of headers), `HttpOnly` refresh cookie + `X-CSRF-Token` validation, and bounded-TTL React StrictMode deduplication (`auth-dedup.ts`) that auto-evicts settled promises so subsequent refreshes succeed normally.
+  - **Desktop (`apps/desktop`):** Routes all renderer API calls exclusively through the main-process IPC proxy (`atlas:api-request`, renderer CSP `connect-src 'none'`, `senderFrame` origin/file validation, `will-navigate` + `will-redirect` locking with Windows drive-case parity, `256 KiB` response cap, `10 s` timeout, and **dual pre- and post-normalization path/URL validation** blocking raw and percent-encoded traversal). Uses dedicated `/api/v1/auth/desktop/*` endpoints with `auth_method="desktop_password"` and zero cookies.
+  - **Trust Boundary Clarification:** `X-ATLAS-Desktop-Client: electron-ipc` is a **transport-identification header** injected exclusively by Electron's main process (disallowed from renderer headers), **NOT cryptographic proof/attestation** of a genuine Electron binary. Browser JavaScript isolation is enforced by rejecting browser-enforced forbidden headers (`Origin`, `Sec-Fetch-Site`, `Sec-Fetch-Dest`, `Sec-Fetch-User`, `Cookie` — while permitting `sec-fetch-mode: cors` emitted by Node/Electron `undici` `fetch`), CORS exclusion, and `auth_method` channel isolation.
+- **Email Fault Tolerance & PII-Safe Logging:** `RESEND_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_CLIENT_SECRET`, and `JWT_SECRET_KEY` remain backend-only. `ResendEmailProvider` marks permanent `4xx` rejections non-retryable while retrying `429`/`5xx`/network errors, validates JSON responses safely, and hashes recipient emails in logs (`recipient_hash`); `_send_email_best_effort` catches unexpected provider exceptions cleanly so committed auth/security operations are never masked.
 
 ## 6. M1 Acceptance Criteria & Verification Matrix
 
@@ -95,19 +98,21 @@ All errors conform to the standard error envelope:
 | LLM Providers | `LLMProvider` ABC, `MockLLMProvider`, `GeminiAdapter` structured Pydantic output + error mapping | `tests/unit/test_providers.py` + optional `@pytest.mark.live_llm` |
 | Web & Desktop | Both shells build, typecheck, test, and connect to backend `/api/v1` independently | `pnpm --filter @atlas/shared-types typecheck`, `pnpm --filter @atlas/web test && build`, `pnpm --filter @atlas/desktop test && build` |
 
-## 7. Verification Status
+## 7. Verification Status (Cycle 2 — M1 Held Pending Final Audit)
 
-Latest verified post-remediation run (2026-12-13, with Docker Desktop + WSL2 running):
+Latest Cycle 2 verification (2026-12-13, with Docker Desktop + WSL2 running):
 
-- **Alembic ORM Parity (`uv run --directory apps/backend alembic check`):** Exited `0` (`No new upgrade operations detected.`).
+- **Alembic ORM Parity (`uv run --directory apps/backend alembic check`):** Exited `0` (`No new upgrade operations detected.`, zero new migrations added beyond `0001_m1_foundation_auth`).
 - **PostgreSQL & Redis Infrastructure (`docker compose -f infra/docker-compose.yml up -d --wait`):** `atlas-postgres` (`pgvector/pgvector:pg17`, `0.0.0.0:5433->5432/tcp`, preserving `infra_atlas_pg_data`) and `atlas-redis` (`redis:7-alpine`, `0.0.0.0:6379->6379/tcp`) healthy.
-- **Live Schema & `pgvector` Verification:** All 6 M1 tables (`users`, `user_sessions`, `email_verification_tokens`, `password_reset_tokens`, `oauth_identities`, `audit_logs`) + `alembic_version` and 21 indexes/constraints verified at revision `0001_m1_foundation_auth`; `vector` `1.0.0` confirmed available and loadable inside a rolled-back transaction.
 - **Backend Lint (`uv run --directory apps/backend ruff check src tests`):** Passed (`All checks passed!`).
-- **Backend Tests (`uv run --directory apps/backend pytest -v`):** **38 passed, 1 skipped** — covering unit security/config/GoogleOAuthClient/Resend/Mock+Gemini adapter tests, API auth/edge-case/CSRF/HMAC-rate-limit/email-retry tests, SQLite Alembic round-trip, and **4 live Docker integration tests** (PostgreSQL 17 + `pgvector`, Redis + `RateLimiter`, `/api/v1/ready` + auth lifecycle, and live ARQ `health_ping_job` execution against `atlas-redis`).
-- **Live HTTP Runtime Smoke Check (`uvicorn atlas.main:app` on `127.0.0.1:8000`):** Verified `GET /api/v1/health` (`200`), `GET /api/v1/ready` (`200`), Web `HttpOnly` cookie + `X-CSRF-Token` refresh/logout (`403` without CSRF, `200` with CSRF), and Desktop non-cookie Bearer + body `refresh_token` flow (`200`), with synthetic test records cleaned up afterwards.
-- **Workspace Typecheck (`pnpm -r typecheck`):** Passed (`@atlas/shared-types`, `@atlas/web`, `@atlas/desktop`).
-- **Web Tests & Build (`pnpm --filter @atlas/web test` & `build`):** **4 passed** (Vitest, including `X-CSRF-Token`, HTTP 503 `/ready` diagnostics, and `unlinkOAuthIdentity`) + Next.js 15 production build succeeded (8 static routes).
-- **Desktop Tests & Build (`pnpm --filter @atlas/desktop test` & `build`):** **5 passed** (Vitest, including `will-navigate` lock and IPC `validateApiRequest` allowlists) + `electron-vite` build succeeded (`main`, `preload`, `renderer`).
-- **Outstanding External API Verification:**
-  - `test_gemini_live_structured_output` was **skipped** because `GEMINI_API_KEY` is unset; live Gemini structured output against Google's API remains outstanding until a key is supplied.
-  - Live `ResendEmailProvider` delivery and live Google OAuth browser sign-in remain unverified externally until `RESEND_API_KEY`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET` are configured (both are verified via mocked HTTP transports/verifiers).
+- **Backend Tests (`uv run --directory apps/backend pytest -v`):** **52 passed, 1 skipped**:
+  - Unit tests (`test_config.py`, `test_security.py`, `test_rate_limit.py`, `test_email_provider.py`, `test_oauth_google_client.py`, `test_providers.py`, `test_core.py`, `test_worker_arq.py`).
+  - API tests (`test_health.py`, `test_auth_password.py`, `test_auth_google_oauth.py`, `test_auth_sessions_security.py`, `test_auth_edge_cases.py`) covering `WebAuthResponse` vs `/auth/desktop/*`, browser forbidden-header blocking, cross-channel token isolation, `atlas_oauth_state` cookie binding/mismatch/replay/failure retry, `/logout` CSRF enforcement, and `/change-password` errors & rate limit.
+  - Docker Integration & **PostgreSQL-native Concurrency** (`test_postgres_redis_integration.py`, `test_postgres_concurrency.py`, `test_migrations.py`): 5 concurrent multi-session PostgreSQL `FOR UPDATE` + Redis `getdel` race tests (`register` 409/201, `refresh` reuse detection, `verify-email`/`reset-password` single use, login lockout consistency, and OAuth callback single-use state).
+- **Live Browser E2E (`tests/e2e/web-auth.e2e.mjs`, Playwright Chromium):** Passed against BOTH live `next dev` (React StrictMode enabled) and live `next start`: host-only `HttpOnly` `atlas_refresh_token` (`domain: 127.0.0.1`), readable `atlas_csrf_token`, zero `localStorage`/`sessionStorage` tokens, single StrictMode mount refresh (`200`), subsequent refresh after `1500ms` cache expiry, browser JS `/api/v1/auth/desktop/login` rejection (`403 DESKTOP_BROWSER_ORIGIN_FORBIDDEN`), and sign out.
+- **Packaged Windows Electron E2E (`tests/e2e/desktop-packaged.e2e.mjs`):** Built offline unpacked Windows binary (`apps/desktop/release/win-unpacked/ATLAS Desktop.exe`) and passed live `_electron.launch` verification: `file://` load with `connect-src 'none'`, `/health` & `/ready` + `/auth/desktop/login` + `/auth/desktop/refresh` + `/auth/desktop/logout` via IPC, pre/post-normalization `/auth/%2e%2e/%2e%2e/admin` rejection, spoofed transport header rejection, direct renderer `fetch()` blocked by CSP, zero session cookies, and `window.open` / navigation blocking.
+- **Workspace Typecheck & Client Suites:** `pnpm -r typecheck` exited `0`; `pnpm --filter @atlas/web test` (**10 passed**) + `next build` exited `0`; `pnpm --filter @atlas/desktop test` (**6 passed**) + `electron-vite build` exited `0`.
+- **Skipped & Outstanding External API Verification:**
+  - `test_gemini_live_structured_output` was **skipped** because `GEMINI_API_KEY` is unset; live Gemini structured output remains unverified until credentials are supplied.
+  - Live `ResendEmailProvider` delivery and live Google OAuth browser sign-in remain unverified externally until `RESEND_API_KEY`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET` are configured.
+- **Milestone Status:** **M1 remains on HOLD** pending final independent adversarial audit across Cycle 2 commits.
