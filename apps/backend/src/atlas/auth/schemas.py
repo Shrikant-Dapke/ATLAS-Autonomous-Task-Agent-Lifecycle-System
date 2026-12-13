@@ -23,7 +23,15 @@ class RefreshRequest(BaseModel):
     refresh_token: str | None = Field(default=None, min_length=10)
 
 
+class DesktopRefreshRequest(BaseModel):
+    refresh_token: str = Field(min_length=10)
+
+
 class LogoutRequest(BaseModel):
+    refresh_token: str | None = None
+
+
+class DesktopLogoutRequest(BaseModel):
     refresh_token: str | None = None
 
 
@@ -63,13 +71,36 @@ class UserProfileResponse(BaseModel):
     created_at: datetime
 
 
+class WebAuthResponse(BaseModel):
+    """Web authentication response: refresh token is strictly held in HttpOnly cookies."""
+
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    session_id: uuid.UUID
+    user: UserProfileResponse
+
+
 class TokenPairResponse(BaseModel):
+    """Token-pair response used internally and by dedicated Desktop IPC auth endpoints."""
+
     access_token: str
     refresh_token: str
     token_type: str = "bearer"
     expires_in: int
     session_id: uuid.UUID
     user: UserProfileResponse
+
+
+def to_web_auth_response(pair: TokenPairResponse) -> WebAuthResponse:
+    """Convert an internal TokenPairResponse into a WebAuthResponse without refresh_token."""
+    return WebAuthResponse(
+        access_token=pair.access_token,
+        token_type=pair.token_type,
+        expires_in=pair.expires_in,
+        session_id=pair.session_id,
+        user=pair.user,
+    )
 
 
 class MessageResponse(BaseModel):

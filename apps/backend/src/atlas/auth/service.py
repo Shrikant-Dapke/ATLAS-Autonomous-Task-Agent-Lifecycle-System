@@ -1,13 +1,16 @@
 """Complete M1 Authentication, Session, Recovery, and Google OAuth business logic."""
 
 import asyncio
+import hmac
 import json
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 import sqlalchemy as sa
 from redis.asyncio import Redis
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from atlas.audit.service import AuditService
@@ -50,7 +53,7 @@ from atlas.core.errors import (
     ValidationError,
 )
 from atlas.core.logging import get_logger
-from atlas.email.base import EmailDeliveryError, EmailMessage, EmailProvider
+from atlas.email.base import EmailMessage, EmailProvider
 from atlas.email.templates import (
     build_password_reset_email,
     build_security_alert_email,
@@ -107,14 +110,15 @@ class AuthService:
 
     async def _send_email_best_effort(self, message: EmailMessage, *, context: str) -> bool:
         """Send email with bounded retries without allowing delivery errors to mask auth state."""
-        hmac_key = self._settings.rate_limit_hmac_key or self._settings.jwt_secret_key
+        hmac_key = self._settings.get_effective_rate_limit_hmac_key()
         recipient_id = hmac_identifier(str(message.to), hmac_key)
         for attempt in range(1, self._email_retry_attempts + 1):
             try:
                 await self._email.send_email(message)
                 return True
-            except EmailDeliveryError as exc:
-                if attempt < self._email_retry_attempts:
+            except Exception as exc:
+                retryable = bool(getattr(exc, "retryable", True))
+                if retryable and attempt < self._email_retry_attempts:
                     logger.warning(
                         "email_delivery_retrying",
                         context=context,
@@ -129,10 +133,14 @@ class AuthService:
                     logger.error(
                         "email_delivery_failed",
                         context=context,
+                        attempt=attempt,
                         attempts=self._email_retry_attempts,
+                        retryable=retryable,
                         recipient_id=recipient_id,
                         error=str(exc),
                     )
+                    if not retryable:
+                        break
         return False
 
     async def _issue_session_and_tokens(
@@ -191,6 +199,7 @@ class AuthService:
         password: str,
         full_name: str | None,
         meta: RequestMetadata,
+        auth_method: Literal["password", "desktop_password"] = "password",
     ) -> TokenPairResponse:
         norm_email = normalize_email(email)
         validate_password_strength(password)
@@ -208,32 +217,40 @@ class AuthService:
             password_hash=hash_password(password),
             full_name=full_name.strip() if full_name else None,
         )
-        self._db.add(user)
-        await self._db.flush()
-
         raw_verify_token = generate_opaque_token(32)
-        verify_row = EmailVerificationToken(
-            user_id=user.id,
-            email=norm_email,
-            token_hash=hash_token(raw_verify_token),
-            expires_at=datetime.now(UTC)
-            + timedelta(hours=self._settings.email_verification_token_expire_hours),
-        )
-        self._db.add(verify_row)
+        try:
+            self._db.add(user)
+            await self._db.flush()
 
-        session_row, token_pair = await self._issue_session_and_tokens(
-            user=user, auth_method="password", meta=meta
-        )
-        await AuditService.record(
-            self._db,
-            "auth.register",
-            user_id=user.id,
-            resource_type="user_session",
-            resource_id=session_row.id,
-            ip_address=meta.ip_address,
-            user_agent=meta.user_agent,
-        )
-        await self._db.commit()
+            verify_row = EmailVerificationToken(
+                user_id=user.id,
+                email=norm_email,
+                token_hash=hash_token(raw_verify_token),
+                expires_at=datetime.now(UTC)
+                + timedelta(hours=self._settings.email_verification_token_expire_hours),
+            )
+            self._db.add(verify_row)
+
+            session_row, token_pair = await self._issue_session_and_tokens(
+                user=user, auth_method=auth_method, meta=meta
+            )
+            await AuditService.record(
+                self._db,
+                "auth.register",
+                user_id=user.id,
+                resource_type="user_session",
+                resource_id=session_row.id,
+                ip_address=meta.ip_address,
+                user_agent=meta.user_agent,
+                metadata={"auth_method": auth_method},
+            )
+            await self._db.commit()
+        except IntegrityError as exc:
+            await self._db.rollback()
+            raise ConflictError(
+                message="An account with this email already exists.",
+                code="EMAIL_ALREADY_REGISTERED",
+            ) from exc
 
         await self._send_email_best_effort(
             build_verification_email(user.email, raw_verify_token, self._settings.frontend_url),
@@ -242,12 +259,19 @@ class AuthService:
         return token_pair
 
     async def login(
-        self, *, email: str, password: str, meta: RequestMetadata
+        self,
+        *,
+        email: str,
+        password: str,
+        meta: RequestMetadata,
+        auth_method: Literal["password", "desktop_password"] = "password",
     ) -> TokenPairResponse:
         norm_email = normalize_email(email)
         now = datetime.now(UTC)
 
-        user = await self._db.scalar(sa.select(User).where(User.email == norm_email))
+        user = await self._db.scalar(
+            sa.select(User).where(User.email == norm_email).with_for_update()
+        )
         if user is None:
             verify_password(password, None)
             await AuditService.record(
@@ -284,12 +308,7 @@ class AuthService:
             )
 
         if not verify_password(password, user.password_hash):
-            await self._db.execute(
-                sa.update(User)
-                .where(User.id == user.id)
-                .values(failed_login_attempts=User.failed_login_attempts + 1)
-            )
-            await self._db.refresh(user)
+            user.failed_login_attempts += 1
             if user.failed_login_attempts >= self._settings.auth_max_failed_login_attempts:
                 user.locked_until = now + timedelta(minutes=self._settings.auth_lockout_minutes)
                 await AuditService.record(
@@ -321,7 +340,7 @@ class AuthService:
             user.password_hash = hash_password(password)
 
         session_row, token_pair = await self._issue_session_and_tokens(
-            user=user, auth_method="password", meta=meta
+            user=user, auth_method=auth_method, meta=meta
         )
         await AuditService.record(
             self._db,
@@ -331,11 +350,18 @@ class AuthService:
             resource_id=session_row.id,
             ip_address=meta.ip_address,
             user_agent=meta.user_agent,
+            metadata={"auth_method": auth_method},
         )
         await self._db.commit()
         return token_pair
 
-    async def refresh(self, *, raw_refresh_token: str, meta: RequestMetadata) -> TokenPairResponse:
+    async def refresh(
+        self,
+        *,
+        raw_refresh_token: str,
+        meta: RequestMetadata,
+        expected_channel: Literal["web", "desktop"] = "web",
+    ) -> TokenPairResponse:
         now = datetime.now(UTC)
         token_digest = hash_token(raw_refresh_token)
         session_row = await self._db.scalar(
@@ -346,6 +372,13 @@ class AuthService:
         if session_row is None:
             raise AuthenticationError(
                 message="Invalid refresh token.", code="INVALID_REFRESH_TOKEN"
+            )
+
+        is_desktop_session = session_row.auth_method.startswith("desktop_")
+        if (expected_channel == "desktop") != is_desktop_session:
+            raise AuthenticationError(
+                message="Refresh token is not valid for this client channel.",
+                code="INVALID_REFRESH_TOKEN",
             )
 
         user = await self._db.scalar(sa.select(User).where(User.id == session_row.user_id))
@@ -512,7 +545,9 @@ class AuthService:
         now = datetime.now(UTC)
         digest = hash_token(raw_token)
         token_row = await self._db.scalar(
-            sa.select(EmailVerificationToken).where(EmailVerificationToken.token_hash == digest)
+            sa.select(EmailVerificationToken)
+            .where(EmailVerificationToken.token_hash == digest)
+            .with_for_update()
         )
         if token_row is None or token_row.used_at is not None:
             raise AuthenticationError(
@@ -632,7 +667,9 @@ class AuthService:
         digest = hash_token(raw_token)
 
         reset_row = await self._db.scalar(
-            sa.select(PasswordResetToken).where(PasswordResetToken.token_hash == digest)
+            sa.select(PasswordResetToken)
+            .where(PasswordResetToken.token_hash == digest)
+            .with_for_update()
         )
         if reset_row is None or reset_row.used_at is not None:
             raise AuthenticationError(
@@ -647,7 +684,9 @@ class AuthService:
                 code="RESET_TOKEN_EXPIRED",
             )
 
-        user = await self._db.scalar(sa.select(User).where(User.id == reset_row.user_id))
+        user = await self._db.scalar(
+            sa.select(User).where(User.id == reset_row.user_id).with_for_update()
+        )
         if user is None or not user.is_active:
             raise NotFoundError(message="Account not available.", code="USER_NOT_FOUND")
 
@@ -723,7 +762,7 @@ class AuthService:
 
     async def oauth_google_start(
         self, *, link_user_id: uuid.UUID | None = None
-    ) -> OAuthStartResponse:
+    ) -> tuple[OAuthStartResponse, str]:
         if self._redis is None:
             raise ServiceUnavailableError(
                 message="Redis is required for OAuth state management.",
@@ -732,12 +771,14 @@ class AuthService:
 
         state = generate_opaque_token(24)
         nonce = generate_opaque_token(24)
+        browser_binding = generate_opaque_token(24)
         code_verifier, code_challenge = generate_pkce_pair()
 
         payload = json.dumps(
             {
                 "code_verifier": code_verifier,
                 "nonce": nonce,
+                "binding_hash": hash_token(browser_binding),
                 "link_user_id": str(link_user_id) if link_user_id else None,
             }
         )
@@ -752,10 +793,15 @@ class AuthService:
             code_challenge=code_challenge,
             nonce=nonce,
         )
-        return OAuthStartResponse(authorization_url=auth_url, state=state)
+        return OAuthStartResponse(authorization_url=auth_url, state=state), browser_binding
 
     async def oauth_google_callback(
-        self, *, code: str, state: str, meta: RequestMetadata
+        self,
+        *,
+        code: str,
+        state: str,
+        browser_binding_token: str | None,
+        meta: RequestMetadata,
     ) -> TokenPairResponse:
         if self._redis is None:
             raise ServiceUnavailableError(
@@ -771,6 +817,20 @@ class AuthService:
             )
 
         state_data = json.loads(raw_state)
+        expected_binding_hash = str(state_data.get("binding_hash", ""))
+        if not browser_binding_token:
+            raise AuthenticationError(
+                message="Missing browser OAuth state cookie.",
+                code="OAUTH_STATE_COOKIE_MISSING",
+            )
+        if not expected_binding_hash or not hmac.compare_digest(
+            hash_token(browser_binding_token), expected_binding_hash
+        ):
+            raise AuthenticationError(
+                message="OAuth state does not match originating browser session.",
+                code="OAUTH_STATE_BINDING_MISMATCH",
+            )
+
         code_verifier = str(state_data["code_verifier"])
         expected_nonce = str(state_data["nonce"])
         link_user_id_raw = state_data.get("link_user_id")
@@ -921,41 +981,48 @@ class AuthService:
             await self._db.commit()
             return token_pair
 
-        new_user = User(
-            email=norm_email,
-            email_verified=True,
-            email_verified_at=datetime.now(UTC),
-            password_hash=None,
-            full_name=google_user.name,
-            avatar_url=google_user.picture,
-        )
-        self._db.add(new_user)
-        await self._db.flush()
-
-        self._db.add(
-            OAuthIdentity(
-                user_id=new_user.id,
-                provider="google",
-                provider_user_id=google_user.sub,
+        try:
+            new_user = User(
                 email=norm_email,
                 email_verified=True,
-                profile_json=google_user.model_dump(mode="json"),
+                email_verified_at=datetime.now(UTC),
+                password_hash=None,
+                full_name=google_user.name,
+                avatar_url=google_user.picture,
             )
-        )
-        session_row, token_pair = await self._issue_session_and_tokens(
-            user=new_user, auth_method="google", meta=meta
-        )
-        await AuditService.record(
-            self._db,
-            "auth.oauth_register",
-            user_id=new_user.id,
-            resource_type="user_session",
-            resource_id=session_row.id,
-            ip_address=meta.ip_address,
-            user_agent=meta.user_agent,
-            metadata={"provider": "google"},
-        )
-        await self._db.commit()
+            self._db.add(new_user)
+            await self._db.flush()
+
+            self._db.add(
+                OAuthIdentity(
+                    user_id=new_user.id,
+                    provider="google",
+                    provider_user_id=google_user.sub,
+                    email=norm_email,
+                    email_verified=True,
+                    profile_json=google_user.model_dump(mode="json"),
+                )
+            )
+            session_row, token_pair = await self._issue_session_and_tokens(
+                user=new_user, auth_method="google", meta=meta
+            )
+            await AuditService.record(
+                self._db,
+                "auth.oauth_register",
+                user_id=new_user.id,
+                resource_type="user_session",
+                resource_id=session_row.id,
+                ip_address=meta.ip_address,
+                user_agent=meta.user_agent,
+                metadata={"provider": "google"},
+            )
+            await self._db.commit()
+        except IntegrityError as exc:
+            await self._db.rollback()
+            raise ConflictError(
+                message="Concurrent OAuth sign-in conflict; please retry.",
+                code="OAUTH_CONCURRENT_CONFLICT",
+            ) from exc
         return token_pair
 
     async def list_oauth_identities(self, *, user_id: uuid.UUID) -> list[OAuthIdentityResponse]:

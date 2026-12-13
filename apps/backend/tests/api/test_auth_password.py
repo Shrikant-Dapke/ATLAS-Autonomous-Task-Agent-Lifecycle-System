@@ -20,6 +20,7 @@ async def test_register_verify_resend_login_and_me(
 ) -> None:
     reg = await app_client.post(
         "/api/v1/auth/register",
+        headers={"X-Atlas-Client": "desktop", "X-ATLAS-Desktop-Client": "electron-ipc"},
         json={
             "email": "Alice@Example.com",
             "password": "StrongPassword1",
@@ -29,6 +30,9 @@ async def test_register_verify_resend_login_and_me(
     )
     assert reg.status_code == 201
     reg_data = reg.json()
+    assert "refresh_token" not in reg_data
+    assert reg.cookies.get("atlas_refresh_token")
+    assert reg.cookies.get("atlas_csrf_token")
     assert reg_data["user"]["email"] == "alice@example.com"
     assert reg_data["user"]["email_verified"] is False
     assert reg_data["user"]["has_password"] is True
@@ -167,3 +171,28 @@ async def test_forgot_reset_and_change_password_flows(
         "/api/v1/auth/me", headers={"Authorization": f"Bearer {session2['access_token']}"}
     )
     assert s2_me.status_code == 200
+
+    # Change-password validation & credential errors
+    wrong_cur = await app_client.post(
+        "/api/v1/auth/change-password",
+        headers={"Authorization": f"Bearer {session2['access_token']}"},
+        json={"current_password": "WrongPassword1", "new_password": "ChangedPassword4"},
+    )
+    assert wrong_cur.status_code == 401
+    assert wrong_cur.json()["error"]["code"] == "INVALID_CURRENT_PASSWORD"
+
+    unchanged = await app_client.post(
+        "/api/v1/auth/change-password",
+        headers={"Authorization": f"Bearer {session2['access_token']}"},
+        json={"current_password": "ChangedPassword3", "new_password": "ChangedPassword3"},
+    )
+    assert unchanged.status_code == 422
+    assert unchanged.json()["error"]["code"] == "PASSWORD_UNCHANGED"
+
+    weak = await app_client.post(
+        "/api/v1/auth/change-password",
+        headers={"Authorization": f"Bearer {session2['access_token']}"},
+        json={"current_password": "ChangedPassword3", "new_password": "alllettersonly"},
+    )
+    assert weak.status_code == 422
+    assert weak.json()["error"]["code"] == "WEAK_PASSWORD"

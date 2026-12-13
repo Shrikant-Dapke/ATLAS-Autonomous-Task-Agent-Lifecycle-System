@@ -159,12 +159,29 @@ def generate_pkce_pair() -> tuple[str, str]:
     return code_verifier, code_challenge
 
 
+DESKTOP_TRANSPORT_HEADER = "X-ATLAS-Desktop-Client"
+DESKTOP_TRANSPORT_VALUE = "electron-ipc"
+BROWSER_FORBIDDEN_HEADERS = (
+    "origin",
+    "sec-fetch-site",
+    "sec-fetch-mode",
+    "sec-fetch-dest",
+    "sec-fetch-user",
+    "cookie",
+)
+
+
+def _cookie_domain_kwargs(settings: Settings) -> dict[str, str]:
+    return {"domain": settings.cookie_domain} if settings.cookie_domain else {}
+
+
 def set_auth_cookies(
     response: Response, refresh_token: str, settings: Settings
 ) -> str:
-    """Set HttpOnly refresh cookie and readable double-submit CSRF cookie."""
+    """Set HttpOnly refresh cookie and readable double-submit CSRF cookie (host-only by default)."""
     csrf_token = generate_opaque_token(24)
     max_age = settings.refresh_token_expire_days * 24 * 60 * 60
+    domain_kwargs = _cookie_domain_kwargs(settings)
 
     response.set_cookie(
         key=settings.refresh_cookie_name,
@@ -174,6 +191,7 @@ def set_auth_cookies(
         secure=settings.cookie_secure,
         samesite=settings.cookie_samesite,
         path="/api/v1/auth",
+        **domain_kwargs,
     )
     response.set_cookie(
         key=settings.csrf_cookie_name,
@@ -183,23 +201,66 @@ def set_auth_cookies(
         secure=settings.cookie_secure,
         samesite=settings.cookie_samesite,
         path="/",
+        **domain_kwargs,
     )
     return csrf_token
 
 
 def clear_auth_cookies(response: Response, settings: Settings) -> None:
-    """Clear refresh and CSRF cookies."""
-    response.delete_cookie(key=settings.refresh_cookie_name, path="/api/v1/auth")
-    response.delete_cookie(key=settings.csrf_cookie_name, path="/")
+    """Clear refresh and CSRF cookies with matching attributes."""
+    domain_kwargs = _cookie_domain_kwargs(settings)
+    response.delete_cookie(
+        key=settings.refresh_cookie_name,
+        path="/api/v1/auth",
+        secure=settings.cookie_secure,
+        httponly=True,
+        samesite=settings.cookie_samesite,
+        **domain_kwargs,
+    )
+    response.delete_cookie(
+        key=settings.csrf_cookie_name,
+        path="/",
+        secure=settings.cookie_secure,
+        httponly=False,
+        samesite=settings.cookie_samesite,
+        **domain_kwargs,
+    )
 
 
-def extract_refresh_token_with_csrf_check(
-    request: Request, body_refresh_token: str | None, settings: Settings
+def set_oauth_state_cookie(
+    response: Response, binding_token: str, settings: Settings
+) -> None:
+    """Bind Google OAuth state to the originating browser session via an HttpOnly cookie."""
+    domain_kwargs = _cookie_domain_kwargs(settings)
+    response.set_cookie(
+        key=settings.oauth_state_cookie_name,
+        value=binding_token,
+        max_age=settings.oauth_state_ttl_seconds,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="lax",
+        path="/api/v1/auth/oauth/google/callback",
+        **domain_kwargs,
+    )
+
+
+def clear_oauth_state_cookie(response: Response, settings: Settings) -> None:
+    """Clear the OAuth state binding cookie after callback completion or failure."""
+    domain_kwargs = _cookie_domain_kwargs(settings)
+    response.delete_cookie(
+        key=settings.oauth_state_cookie_name,
+        path="/api/v1/auth/oauth/google/callback",
+        secure=settings.cookie_secure,
+        httponly=True,
+        samesite="lax",
+        **domain_kwargs,
+    )
+
+
+def extract_web_refresh_cookie_with_csrf_check(
+    request: Request, settings: Settings
 ) -> str:
-    """Use explicit body refresh_token when given; otherwise enforce double-submit CSRF cookie."""
-    if body_refresh_token:
-        return body_refresh_token
-
+    """Read HttpOnly refresh cookie and enforce double-submit CSRF validation (web only)."""
     cookie_refresh = request.cookies.get(settings.refresh_cookie_name)
     if not cookie_refresh:
         raise AuthenticationError(
@@ -214,3 +275,28 @@ def extract_refresh_token_with_csrf_check(
         )
 
     return cookie_refresh
+
+
+def enforce_desktop_transport(request: Request) -> None:
+    """Reject browser-originated requests and require desktop IPC transport identification.
+
+    Note: `X-ATLAS-Desktop-Client: electron-ipc` is a transport-identification header and NOT
+    cryptographic attestation of a genuine Electron binary. Browser JavaScript isolation relies
+    on rejecting forbidden browser headers (`Origin`, `Sec-Fetch-*`, `Cookie`) plus CORS and
+    desktop-channel session isolation.
+    """
+    lower_headers = {k.lower(): v for k, v in request.headers.items()}
+    for header_name in BROWSER_FORBIDDEN_HEADERS:
+        if header_name in lower_headers:
+            raise AuthorizationError(
+                message=(
+                    "Desktop authentication endpoints are not accessible from browser contexts."
+                ),
+                code="DESKTOP_BROWSER_ORIGIN_FORBIDDEN",
+            )
+
+    if lower_headers.get(DESKTOP_TRANSPORT_HEADER.lower()) != DESKTOP_TRANSPORT_VALUE:
+        raise AuthorizationError(
+            message="Desktop IPC transport header required.",
+            code="DESKTOP_TRANSPORT_REQUIRED",
+        )

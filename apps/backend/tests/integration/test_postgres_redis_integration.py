@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from atlas.audit.models import AuditLog
 from atlas.auth.models import User
+from atlas.auth.security import DESKTOP_TRANSPORT_HEADER, DESKTOP_TRANSPORT_VALUE
 from atlas.core.config import Settings
 from atlas.core.errors import RateLimitError
 from atlas.core.rate_limit import RateLimiter
@@ -154,6 +155,7 @@ async def test_real_stack_ready_and_auth_lifecycle() -> None:
             )
             assert reg.status_code == 201
             reg_data = reg.json()
+            assert "refresh_token" not in reg_data
             created_user_id = uuid.UUID(reg_data["user"]["id"])
 
             match = re.search(r"token:\s*([A-Za-z0-9_-]+)", outbox.outbox[-1].text_body)
@@ -170,6 +172,9 @@ async def test_real_stack_ready_and_auth_lifecycle() -> None:
             )
             assert login.status_code == 200
             tokens = login.json()
+            assert "refresh_token" not in tokens
+            csrf_token = login.cookies.get("atlas_csrf_token")
+            assert csrf_token
 
             me = await client.get(
                 "/api/v1/auth/me",
@@ -180,15 +185,19 @@ async def test_real_stack_ready_and_auth_lifecycle() -> None:
 
             ref = await client.post(
                 "/api/v1/auth/refresh",
-                json={"refresh_token": tokens["refresh_token"]},
+                headers={"X-CSRF-Token": csrf_token},
+                json={},
             )
             assert ref.status_code == 200
             rotated = ref.json()
+            rotated_csrf = ref.cookies.get("atlas_csrf_token") or csrf_token
 
             out = await client.post(
                 "/api/v1/auth/logout",
-                headers={"Authorization": f"Bearer {rotated['access_token']}"},
-                json={"refresh_token": rotated["refresh_token"]},
+                headers={
+                    "Authorization": f"Bearer {rotated['access_token']}",
+                    "X-CSRF-Token": rotated_csrf,
+                },
             )
             assert out.status_code == 200
 
@@ -197,6 +206,27 @@ async def test_real_stack_ready_and_auth_lifecycle() -> None:
                 headers={"Authorization": f"Bearer {rotated['access_token']}"},
             )
             assert me_after.status_code == 401
+
+            # Verify dedicated Desktop token flow against live PostgreSQL & Redis
+            desk_hdr = {DESKTOP_TRANSPORT_HEADER: DESKTOP_TRANSPORT_VALUE}
+            desk_login = await client.post(
+                "/api/v1/auth/desktop/login",
+                headers=desk_hdr,
+                json={"email": test_email, "password": "IntegrationPass123"},
+            )
+            assert desk_login.status_code == 200
+            desk_pair = desk_login.json()
+            desk_ref = await client.post(
+                "/api/v1/auth/desktop/refresh",
+                headers=desk_hdr,
+                json={"refresh_token": desk_pair["refresh_token"]},
+            )
+            assert desk_ref.status_code == 200
+            desk_out = await client.post(
+                "/api/v1/auth/desktop/logout",
+                headers={**desk_hdr, "Authorization": f"Bearer {desk_ref.json()['access_token']}"},
+            )
+            assert desk_out.status_code == 200
     finally:
         if created_user_id is not None:
             async with factory() as cleanup:

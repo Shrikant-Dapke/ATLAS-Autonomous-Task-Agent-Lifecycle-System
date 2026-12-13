@@ -1,5 +1,7 @@
 """Unit tests for real GoogleOAuthClient PKCE URL generation and code/ID token verification."""
 
+import threading
+import time
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -35,6 +37,7 @@ def test_build_authorization_url_includes_pkce_state_and_nonce() -> None:
     assert qs["nonce"] == ["nonce-1"]
     assert qs["code_challenge"] == ["chal-1"]
     assert qs["code_challenge_method"] == ["S256"]
+    assert "access_type" not in qs
 
 
 @pytest.mark.asyncio
@@ -134,3 +137,42 @@ async def test_exchange_code_and_verify_success_and_error_cases() -> None:
                 code="c", code_verifier="v", expected_nonce="n"
             )
         assert miss_exc.value.code == "OAUTH_MISSING_ID_TOKEN"
+
+    # Malformed JSON response from Google token endpoint -> OAUTH_EXCHANGE_FAILED
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200, text="<html>error</html>"))
+    ) as bad_json_client:
+        bad_json_oauth = GoogleOAuthClient(_oauth_settings(), http_client=bad_json_client)
+        with pytest.raises(AuthenticationError) as json_exc:
+            await bad_json_oauth.exchange_code_and_verify(
+                code="c", code_verifier="v", expected_nonce="n"
+            )
+        assert json_exc.value.code == "OAUTH_EXCHANGE_FAILED"
+
+
+@pytest.mark.asyncio
+async def test_google_id_token_verification_runs_off_event_loop() -> None:
+    main_tid = threading.get_ident()
+    verifier_tids: list[int] = []
+
+    def verifier(_tok: str, _req: object, _aud: str) -> dict[str, object]:
+        verifier_tids.append(threading.get_ident())
+        time.sleep(0.02)
+        return {
+            "iss": "https://accounts.google.com",
+            "sub": "sub-offloop",
+            "email": "offloop@example.com",
+            "email_verified": True,
+            "nonce": "nonce-thread",
+        }
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={"id_token": "tok"}))
+    ) as client:
+        oauth = GoogleOAuthClient(_oauth_settings(), http_client=client, id_token_verifier=verifier)
+        info = await oauth.exchange_code_and_verify(
+            code="c", code_verifier="v", expected_nonce="nonce-thread"
+        )
+        assert info.sub == "sub-offloop"
+        assert len(verifier_tids) == 1
+        assert verifier_tids[0] != main_tid

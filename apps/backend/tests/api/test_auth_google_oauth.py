@@ -16,6 +16,8 @@ async def test_google_oauth_signup_login_and_single_use_state(
 ) -> None:
     start = await app_client.get("/api/v1/auth/oauth/google/start")
     assert start.status_code == 200
+    assert start.cookies.get("atlas_oauth_state")
+    assert "httponly" in " ".join(start.headers.get_list("set-cookie")).lower()
     start_data = start.json()
     state = start_data["state"]
     assert "code_challenge=" in start_data["authorization_url"]
@@ -26,6 +28,11 @@ async def test_google_oauth_signup_login_and_single_use_state(
     )
     assert callback.status_code == 200
     tokens = callback.json()
+    assert "refresh_token" not in tokens
+    assert any(
+        "atlas_oauth_state=" in hdr and "max-age=0" in hdr.lower()
+        for hdr in callback.headers.get_list("set-cookie")
+    )
     assert tokens["user"]["email"] == "google.user@example.com"
     assert tokens["user"]["email_verified"] is True
     assert tokens["user"]["has_password"] is False
@@ -152,3 +159,104 @@ async def test_google_oauth_safely_autolinks_verified_local_account(
     )
     assert identities.status_code == 200
     assert [item["provider"] for item in identities.json()] == ["google"]
+
+
+@pytest.mark.asyncio
+async def test_google_oauth_state_cookie_binding_mismatch_missing_and_callback_failure(
+    app_client: AsyncClient,
+    fake_google_oauth: Any,
+) -> None:
+    # 1) Missing browser OAuth cookie (different browser session with empty cookie jar)
+    start_1 = await app_client.get("/api/v1/auth/oauth/google/start")
+    state_1 = start_1.json()["state"]
+
+    async with AsyncClient(
+        transport=app_client._transport, base_url="http://testserver"
+    ) as attacker:
+        missing_cookie_res = await attacker.get(
+            "/api/v1/auth/oauth/google/callback",
+            params={"code": "code-x", "state": state_1},
+        )
+        assert missing_cookie_res.status_code == 401
+        assert missing_cookie_res.json()["error"]["code"] == "OAUTH_STATE_COOKIE_MISSING"
+
+    # Consumed state cannot be replayed even by original browser
+    replay_1 = await app_client.get(
+        "/api/v1/auth/oauth/google/callback",
+        params={"code": "code-x", "state": state_1},
+    )
+    assert replay_1.status_code == 401
+    assert replay_1.json()["error"]["code"] == "INVALID_OAUTH_STATE"
+
+    # 2) Mismatched browser session cookie (Login CSRF attempt across two browsers)
+    async with AsyncClient(
+        transport=app_client._transport, base_url="http://testserver"
+    ) as browser_b:
+        start_b = await browser_b.get("/api/v1/auth/oauth/google/start")
+        state_b = start_b.json()["state"]
+
+    # Browser A (app_client) has a stale/different atlas_oauth_state cookie and uses state_b
+    start_a = await app_client.get("/api/v1/auth/oauth/google/start")
+    assert start_a.status_code == 200
+    mismatch_res = await app_client.get(
+        "/api/v1/auth/oauth/google/callback",
+        params={"code": "code-csrf", "state": state_b},
+    )
+    assert mismatch_res.status_code == 401
+    assert mismatch_res.json()["error"]["code"] == "OAUTH_STATE_BINDING_MISMATCH"
+    assert any(
+        "atlas_oauth_state=" in hdr and "max-age=0" in hdr.lower()
+        for hdr in mismatch_res.headers.get_list("set-cookie")
+    )
+
+    # 3) Provider failure during callback clears OAuth cookie, sets no auth cookies, and
+    # fresh start -> callback succeeds afterward
+    class FailOnceGoogle:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+            self.fail_next = True
+
+        def build_authorization_url(self, **kwargs: Any) -> str:
+            return self._inner.build_authorization_url(**kwargs)
+
+        async def exchange_code_and_verify(self, **kwargs: Any) -> GoogleUserInfo:
+            if self.fail_next:
+                self.fail_next = False
+                from atlas.core.errors import AuthenticationError
+
+                raise AuthenticationError(
+                    message="Simulated Google failure",
+                    code="OAUTH_EXCHANGE_FAILED",
+                )
+            return await self._inner.exchange_code_and_verify(**kwargs)
+
+    # Override google_oauth_client on ASGI app state for callback failure test
+    asgi_app = app_client._transport.app  # type: ignore[attr-defined]
+    asgi_app.state.google_oauth_client = FailOnceGoogle(fake_google_oauth)
+    fake_google_oauth.next_user = GoogleUserInfo(
+        sub="google-sub-recovered",
+        email="recovered@example.com",
+        email_verified=True,
+        name="Recovered",
+    )
+
+    fail_start = await app_client.get("/api/v1/auth/oauth/google/start")
+    fail_cb = await app_client.get(
+        "/api/v1/auth/oauth/google/callback",
+        params={"code": "bad-code", "state": fail_start.json()["state"]},
+    )
+    assert fail_cb.status_code == 401
+    assert fail_cb.json()["error"]["code"] == "OAUTH_EXCHANGE_FAILED"
+    assert not any("atlas_refresh_token=" in h for h in fail_cb.headers.get_list("set-cookie"))
+    assert any(
+        "atlas_oauth_state=" in hdr and "max-age=0" in hdr.lower()
+        for hdr in fail_cb.headers.get_list("set-cookie")
+    )
+
+    retry_start = await app_client.get("/api/v1/auth/oauth/google/start")
+    retry_cb = await app_client.get(
+        "/api/v1/auth/oauth/google/callback",
+        params={"code": "good-code", "state": retry_start.json()["state"]},
+    )
+    assert retry_cb.status_code == 200
+    assert retry_cb.json()["user"]["email"] == "recovered@example.com"

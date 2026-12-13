@@ -20,6 +20,8 @@ from atlas.auth.models import (
 )
 from atlas.auth.oauth_google import GoogleUserInfo
 from atlas.auth.security import (
+    DESKTOP_TRANSPORT_HEADER,
+    DESKTOP_TRANSPORT_VALUE,
     generate_opaque_token,
     hash_token,
     hmac_identifier,
@@ -28,6 +30,20 @@ from atlas.core.config import Settings
 from atlas.db.session import create_session_factory, get_db_session
 from atlas.email.base import EmailDeliveryError, EmailMessage, EmailProvider, EmailSendResult
 from atlas.main import create_app
+
+DESKTOP_HEADERS = {DESKTOP_TRANSPORT_HEADER: DESKTOP_TRANSPORT_VALUE}
+
+
+class UnexpectedErrorEmailProvider(EmailProvider):
+    """Simulates unexpected non-EmailDeliveryError crash inside an email provider."""
+
+    provider_name = "broken"
+
+    async def send_email(self, message: EmailMessage) -> EmailSendResult:  # noqa: ARG002
+        raise RuntimeError("Unexpected SDK crash")
+
+    async def health_check(self) -> bool:
+        return False
 
 
 class FlakyEmailProvider(EmailProvider):
@@ -85,12 +101,13 @@ async def test_expired_verification_reset_and_refresh_tokens(
         )
     )
 
-    # Expired refresh session
+    # Expired desktop refresh session
     raw_refresh = generate_opaque_token(32)
     db_session.add(
         UserSession(
             user_id=user_id,
             refresh_token_hash=hash_token(raw_refresh),
+            auth_method="desktop_password",
             expires_at=past,
         )
     )
@@ -107,11 +124,16 @@ async def test_expired_verification_reset_and_refresh_tokens(
     assert rst_res.status_code == 401
     assert rst_res.json()["error"]["code"] == "RESET_TOKEN_EXPIRED"
 
-    ref_res = await app_client.post(
-        "/api/v1/auth/refresh", json={"refresh_token": raw_refresh}
-    )
-    assert ref_res.status_code == 401
-    assert ref_res.json()["error"]["code"] == "REFRESH_TOKEN_EXPIRED"
+    async with AsyncClient(
+        transport=app_client._transport, base_url="http://testserver"
+    ) as desk_client:
+        ref_res = await desk_client.post(
+            "/api/v1/auth/desktop/refresh",
+            headers=DESKTOP_HEADERS,
+            json={"refresh_token": raw_refresh},
+        )
+        assert ref_res.status_code == 401
+        assert ref_res.json()["error"]["code"] == "REFRESH_TOKEN_EXPIRED"
 
 
 @pytest.mark.asyncio
@@ -184,31 +206,51 @@ async def test_email_retry_succeeds_and_persistent_failure_does_not_mask_securit
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         reg = await client.post(
-            "/api/v1/auth/register",
+            "/api/v1/auth/desktop/register",
+            headers=DESKTOP_HEADERS,
             json={"email": "retry@example.com", "password": "StrongPassword1"},
         )
         assert reg.status_code == 201
         assert flaky_once.attempts == 2
         assert len(flaky_once.sent) == 1
 
-        # 2) Permanent email failure must NOT mask 401 TOKEN_REUSE_DETECTED or OAuth link 200
+        # 2) Permanent email failure (including unexpected RuntimeError) must NOT mask
+        # 401 TOKEN_REUSE_DETECTED, registration commit, or OAuth link 200.
+        app.state.email_provider = UnexpectedErrorEmailProvider()
+        non_err_reg = await client.post(
+            "/api/v1/auth/register",
+            json={"email": "unexpected-email@example.com", "password": "StrongPassword1"},
+        )
+        assert non_err_reg.status_code == 201
+
         always_fail = FlakyEmailProvider(fail_count=99)
         app.state.email_provider = always_fail
 
         r1 = reg.json()["refresh_token"]
-        rotated = (
-            await client.post("/api/v1/auth/refresh", json={"refresh_token": r1})
-        ).json()
+        async with AsyncClient(transport=transport, base_url="http://testserver") as desk_client:
+            rotated = (
+                await desk_client.post(
+                    "/api/v1/auth/desktop/refresh",
+                    headers=DESKTOP_HEADERS,
+                    json={"refresh_token": r1},
+                )
+            ).json()
 
-        reuse = await client.post("/api/v1/auth/refresh", json={"refresh_token": r1})
-        assert reuse.status_code == 401
-        assert reuse.json()["error"]["code"] == "TOKEN_REUSE_DETECTED"
+            reuse = await desk_client.post(
+                "/api/v1/auth/desktop/refresh",
+                headers=DESKTOP_HEADERS,
+                json={"refresh_token": r1},
+            )
+            assert reuse.status_code == 401
+            assert reuse.json()["error"]["code"] == "TOKEN_REUSE_DETECTED"
 
-        # New token in family is still revoked even though alert email failed
-        after_reuse = await client.post(
-            "/api/v1/auth/refresh", json={"refresh_token": rotated["refresh_token"]}
-        )
-        assert after_reuse.status_code == 401
+            # New token in family is still revoked even though alert email failed
+            after_reuse = await desk_client.post(
+                "/api/v1/auth/desktop/refresh",
+                headers=DESKTOP_HEADERS,
+                json={"refresh_token": rotated["refresh_token"]},
+            )
+            assert after_reuse.status_code == 401
 
         # Sign in fresh and link Google while email provider is completely down
         login = (
@@ -285,6 +327,26 @@ async def test_keyed_hmac_per_email_rate_limit(
         assert r2.status_code == 200
         assert r3.status_code == 429
         assert r3.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
+
+        # Verify per-email HMAC rate limit on /login, /resend-verification, and /register
+        for endpoint, suffix in (
+            ("/api/v1/auth/login", "login"),
+            ("/api/v1/auth/resend-verification", "resend_verification"),
+            ("/api/v1/auth/register", "register"),
+        ):
+            payload: dict[str, str] = {"email": f"{suffix}@example.com"}
+            if suffix in ("login", "register"):
+                payload["password"] = "StrongPassword1"
+            for attempt in range(3):
+                res = await client.post(
+                    endpoint,
+                    headers={"X-Forwarded-For": f"198.51.100.{attempt + 10}"},
+                    json=payload,
+                )
+                if attempt < 2:
+                    assert res.status_code != 429
+                else:
+                    assert res.status_code == 429
 
     keys = await fake_redis.keys("rl:auth:forgot_password:email:*")
     assert len(keys) == 1
