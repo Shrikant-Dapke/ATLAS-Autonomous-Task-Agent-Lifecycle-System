@@ -1,6 +1,6 @@
 # ATLAS M1 — Foundation Architecture & Verification Specification
 
-**Status:** Implemented & Verified (Live Docker PostgreSQL 17 + pgvector + Redis verified)
+**Status:** M1 Remediated & Verified (Live Docker PostgreSQL 17 + pgvector + Redis + ARQ + HTTP smoke verified; live external Gemini/Resend/Google API calls outstanding pending credentials)
 **Primary Reference:** [ATLAS_TECHNICAL_BLUEPRINT.md](../ATLAS_TECHNICAL_BLUEPRINT.md)
 
 ## 1. M1 Scope & Architectural Decisions
@@ -71,13 +71,16 @@ All errors conform to the standard error envelope:
 ## 5. Security Controls
 
 - **Password Hashing:** Argon2id (`argon2-cffi`), dummy hash verification on unknown user emails to prevent timing side-channels.
+- **Production Config Guards:** `Settings.validate_production_security` rejects default/short `JWT_SECRET_KEY`, `COOKIE_SECURE=false`, wildcard CORS origins, and missing `RESEND_API_KEY` when `APP_ENV` is `staging` or `production`.
 - **Token Hygiene:** Refresh, verification, and reset tokens are cryptographically random (`secrets.token_urlsafe(32)`) and stored only as SHA-256 digests.
-- **Reuse Detection:** Replaying a rotated/revoked refresh token immediately revokes every session in the same `family_id`, logs `auth.refresh_token_reuse`, and dispatches a security alert email.
+- **Reuse Detection & Concurrency:** Refresh rotation uses row-level locking (`.with_for_update()`); replaying a rotated/revoked refresh token immediately revokes every session in the same `family_id`, logs `auth.refresh_token_reuse`, and dispatches a best-effort security alert email without masking `401 TOKEN_REUSE_DETECTED`.
 - **Immediate Access Revocation:** Protected routes validate both JWT signature/expiry AND active unrevoked `user_sessions` row in DB.
-- **Google OAuth Safety:** Single-use Redis `state` + `nonce` + S256 PKCE (`600s` TTL). Unverified Google emails are rejected; automatic linking to an existing unverified local account is blocked (`409 OAUTH_ACCOUNT_LINK_REQUIRED`).
-- **Rate Limiting & Lockout:** Redis sliding/fixed window rate limits on auth endpoints + 5-failure account lockout (`15m`).
-- **CSRF Protection:** Cookie-authenticated refresh/logout endpoints require matching `X-CSRF-Token` header against the `atlas_csrf_token` cookie when refresh token is not passed explicitly in JSON body.
-- **Backend-Only Secrets:** `RESEND_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_CLIENT_SECRET`, and `JWT_SECRET_KEY` are never exposed to `apps/web` or `apps/desktop`.
+- **Google OAuth Safety:** Single-use Redis `state` + `nonce` + S256 PKCE (`600s` TTL), non-blocking `asyncio.to_thread` ID-token verification, rejection of unverified Google emails, and blocking automatic linking to an existing unverified local account (`409 OAUTH_ACCOUNT_LINK_REQUIRED`).
+- **Rate Limiting, Proxy Trust & Lockout:** Redis fixed-window rate limits keyed by both verified client IP (honoring `X-Forwarded-For` only from `TRUSTED_PROXY_IPS`) and keyed-HMAC normalized email identifiers (`RATE_LIMIT_HMAC_KEY`), plus atomic 5-failure account lockout (`15m`).
+- **Distinct Web vs. Desktop Auth Flows:**
+  - **Web (`apps/web`):** Keeps short-lived `access_token` in React memory only (zero `localStorage` tokens), relies on the backend-issued `HttpOnly` refresh cookie + `X-CSRF-Token` double-submit header for silent `/auth/refresh` and `/auth/logout`.
+  - **Desktop (`apps/desktop`):** Routes renderer API requests through a hardened main-process IPC proxy (`atlas:api-request`) enforcing method/path/header/body-size (`64 KiB`)/timeout (`10 s`) allowlists, zero browser cookies (`credentials: "omit"`), explicit Bearer + JSON `refresh_token` in memory only, `will-navigate` locking, and `contextIsolation` + `sandbox`.
+- **Email Fault Tolerance & Backend-Only Secrets:** `RESEND_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_CLIENT_SECRET`, and `JWT_SECRET_KEY` remain backend-only. Post-commit transactional/security emails use bounded retries (`_send_email_best_effort`) and structured error logging so transient email outages never mask committed auth/security operations.
 
 ## 6. M1 Acceptance Criteria & Verification Matrix
 
@@ -94,15 +97,17 @@ All errors conform to the standard error envelope:
 
 ## 7. Verification Status
 
-Latest verified run (2026-12-13, with Docker Desktop + WSL2 running):
+Latest verified post-remediation run (2026-12-13, with Docker Desktop + WSL2 running):
 
-- **PostgreSQL Port Collision Resolution:** Host Windows runs a native `postgresql-x64-18` service on port `5432`, which intercepted `localhost:5432` and caused `role "atlas" does not exist`. Remapped `atlas-postgres` host port to `5433:5432` in `infra/docker-compose.yml`, `.env.example`, and `Settings.database_url`, preserving existing volume `infra_atlas_pg_data` with zero data loss.
-- **Docker Compose (`docker compose -f infra/docker-compose.yml up -d --wait`):** `atlas-postgres` (`pgvector/pgvector:pg17`, `0.0.0.0:5433->5432/tcp`) and `atlas-redis` (`redis:7-alpine`, `0.0.0.0:6379->6379/tcp`) healthy; persistent volume `infra_atlas_pg_data` intact.
-- **Alembic Live Migration (`uv run --directory apps/backend alembic upgrade head`):** Passed cleanly (`0001_m1_foundation_auth (head)`).
-- **Live Schema & `pgvector` Verification (`psql -U atlas -d atlas`):** Confirmed all 6 M1 tables (`users`, `user_sessions`, `email_verification_tokens`, `password_reset_tokens`, `oauth_identities`, `audit_logs`) plus `alembic_version` and 21 indexes/constraints owned by `atlas`; confirmed `vector` extension `1.0.0` is available and loads cleanly inside a rolled-back transaction.
-- **Backend Lint (`uv run --directory apps/backend ruff check src tests`):** Passed (0 errors).
-- **Backend Tests (`uv run --directory apps/backend pytest -v`):** **29 passed, 1 skipped** — includes 3 live Docker PostgreSQL + Redis integration tests (`test_real_postgres_connectivity_m1_tables_and_pgvector`, `test_real_redis_connectivity_and_rate_limiter`, `test_real_stack_ready_and_auth_lifecycle`), unit tests, API tests, and SQLite Alembic round-trip. (`test_gemini_live_structured_output` skipped because `GEMINI_API_KEY` is not set.)
+- **Alembic ORM Parity (`uv run --directory apps/backend alembic check`):** Exited `0` (`No new upgrade operations detected.`).
+- **PostgreSQL & Redis Infrastructure (`docker compose -f infra/docker-compose.yml up -d --wait`):** `atlas-postgres` (`pgvector/pgvector:pg17`, `0.0.0.0:5433->5432/tcp`, preserving `infra_atlas_pg_data`) and `atlas-redis` (`redis:7-alpine`, `0.0.0.0:6379->6379/tcp`) healthy.
+- **Live Schema & `pgvector` Verification:** All 6 M1 tables (`users`, `user_sessions`, `email_verification_tokens`, `password_reset_tokens`, `oauth_identities`, `audit_logs`) + `alembic_version` and 21 indexes/constraints verified at revision `0001_m1_foundation_auth`; `vector` `1.0.0` confirmed available and loadable inside a rolled-back transaction.
+- **Backend Lint (`uv run --directory apps/backend ruff check src tests`):** Passed (`All checks passed!`).
+- **Backend Tests (`uv run --directory apps/backend pytest -v`):** **38 passed, 1 skipped** — covering unit security/config/GoogleOAuthClient/Resend/Mock+Gemini adapter tests, API auth/edge-case/CSRF/HMAC-rate-limit/email-retry tests, SQLite Alembic round-trip, and **4 live Docker integration tests** (PostgreSQL 17 + `pgvector`, Redis + `RateLimiter`, `/api/v1/ready` + auth lifecycle, and live ARQ `health_ping_job` execution against `atlas-redis`).
+- **Live HTTP Runtime Smoke Check (`uvicorn atlas.main:app` on `127.0.0.1:8000`):** Verified `GET /api/v1/health` (`200`), `GET /api/v1/ready` (`200`), Web `HttpOnly` cookie + `X-CSRF-Token` refresh/logout (`403` without CSRF, `200` with CSRF), and Desktop non-cookie Bearer + body `refresh_token` flow (`200`), with synthetic test records cleaned up afterwards.
 - **Workspace Typecheck (`pnpm -r typecheck`):** Passed (`@atlas/shared-types`, `@atlas/web`, `@atlas/desktop`).
-- **Web Tests & Build (`pnpm --filter @atlas/web test` & `build`):** **2 passed** (Vitest) + Next.js 15 production build succeeded (8 static routes).
-- **Desktop Tests & Build (`pnpm --filter @atlas/desktop test` & `build`):** **2 passed** (Vitest) + `electron-vite` build succeeded (`main`, `preload`, `renderer`).
-- **External API Keys:** `GEMINI_API_KEY`, `RESEND_API_KEY`, and `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` are unset in this environment, so external Gemini/Resend/Google network calls remain verified via mocked transports/clients.
+- **Web Tests & Build (`pnpm --filter @atlas/web test` & `build`):** **4 passed** (Vitest, including `X-CSRF-Token`, HTTP 503 `/ready` diagnostics, and `unlinkOAuthIdentity`) + Next.js 15 production build succeeded (8 static routes).
+- **Desktop Tests & Build (`pnpm --filter @atlas/desktop test` & `build`):** **5 passed** (Vitest, including `will-navigate` lock and IPC `validateApiRequest` allowlists) + `electron-vite` build succeeded (`main`, `preload`, `renderer`).
+- **Outstanding External API Verification:**
+  - `test_gemini_live_structured_output` was **skipped** because `GEMINI_API_KEY` is unset; live Gemini structured output against Google's API remains outstanding until a key is supplied.
+  - Live `ResendEmailProvider` delivery and live Google OAuth browser sign-in remain unverified externally until `RESEND_API_KEY`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET` are configured (both are verified via mocked HTTP transports/verifiers).

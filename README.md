@@ -43,7 +43,8 @@ See [docs/ATLAS_TECHNICAL_BLUEPRINT.md](docs/ATLAS_TECHNICAL_BLUEPRINT.md) for t
 ## Running Tests
 
 ```powershell
-# Backend lint & tests
+# Backend lint, schema parity & tests
+uv run --directory apps/backend alembic check
 uv run --directory apps/backend ruff check src tests
 uv run --directory apps/backend pytest -v
 
