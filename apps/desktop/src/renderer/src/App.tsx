@@ -2,25 +2,33 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import type {
   ApiErrorEnvelope,
   HealthResponse,
+  MessageResponse,
   ReadyResponse,
   TokenPairResponse,
   UserProfile,
 } from "@atlas/shared-types";
-
-interface DesktopBridge {
-  getAppInfo: () => Promise<{
-    name: string;
-    version: string;
-    platform: string;
-    apiBaseUrl: string;
-  }>;
-  openExternal: (url: string) => Promise<void>;
-}
+import type { DesktopApiRequest, DesktopApiResponse, DesktopBridge } from "../../preload/index";
 
 declare global {
   interface Window {
     atlasDesktop?: DesktopBridge;
   }
+}
+
+async function performDesktopRequest(
+  baseUrl: string,
+  req: DesktopApiRequest,
+): Promise<DesktopApiResponse> {
+  if (typeof window !== "undefined" && window.atlasDesktop) {
+    return window.atlasDesktop.apiRequest(req);
+  }
+  const res = await fetch(`${baseUrl}${req.path}`, {
+    method: req.method ?? "GET",
+    headers: req.headers,
+    body: req.body,
+    credentials: "omit",
+  });
+  return { status: res.status, ok: res.ok, bodyText: await res.text() };
 }
 
 export default function App() {
@@ -32,19 +40,23 @@ export default function App() {
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  // Desktop auth stores short-lived accessToken + explicit refreshToken in memory only
+  // (no browser cookies, no localStorage).
   const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [refreshToken, setRefreshToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
 
   const refreshBackendStatus = useCallback(async (baseUrl: string) => {
     setStatusError(null);
     try {
-      const hRes = await fetch(`${baseUrl}/health`);
+      const hRes = await performDesktopRequest(baseUrl, { method: "GET", path: "/health" });
       if (!hRes.ok) throw new Error(`HTTP ${hRes.status}`);
-      setHealth((await hRes.json()) as HealthResponse);
+      setHealth(JSON.parse(hRes.bodyText) as HealthResponse);
 
-      const rRes = await fetch(`${baseUrl}/ready`);
-      setReady((await rRes.json()) as ReadyResponse);
+      const rRes = await performDesktopRequest(baseUrl, { method: "GET", path: "/ready" });
+      setReady(JSON.parse(rRes.bodyText) as ReadyResponse);
     } catch (err) {
       setHealth(null);
       setReady(null);
@@ -67,34 +79,76 @@ export default function App() {
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
     setAuthError(null);
+    setAuthNotice(null);
     try {
-      const res = await fetch(`${apiBaseUrl}/auth/login`, {
+      const res = await performDesktopRequest(apiBaseUrl, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        path: "/auth/login",
+        headers: { "content-type": "application/json" },
         body: JSON.stringify({ email, password, device_name: `Desktop (${platform})` }),
       });
-      const data = (await res.json()) as TokenPairResponse | ApiErrorEnvelope;
+      const data = JSON.parse(res.bodyText) as TokenPairResponse | ApiErrorEnvelope;
       if (!res.ok || "error" in data) {
         const msg = "error" in data ? data.error.message : "Sign in failed";
         throw new Error(msg);
       }
       setAccessToken(data.access_token);
+      setRefreshToken(data.refresh_token);
       setUser(data.user);
       setPassword("");
+      setAuthNotice("Signed in via Desktop IPC proxy (token pair held in memory).");
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : "Sign in failed");
     }
   };
 
-  const handleLogout = async () => {
-    if (accessToken) {
-      await fetch(`${apiBaseUrl}/auth/logout`, {
+  const handleRefreshSession = async () => {
+    if (!refreshToken) return;
+    setAuthError(null);
+    setAuthNotice(null);
+    try {
+      const res = await performDesktopRequest(apiBaseUrl, {
         method: "POST",
-        headers: { Authorization: `Bearer ${accessToken}` },
-      }).catch(() => undefined);
+        path: "/auth/refresh",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+      const data = JSON.parse(res.bodyText) as TokenPairResponse | ApiErrorEnvelope;
+      if (!res.ok || "error" in data) {
+        const msg = "error" in data ? data.error.message : "Session refresh failed";
+        throw new Error(msg);
+      }
+      setAccessToken(data.access_token);
+      setRefreshToken(data.refresh_token);
+      setUser(data.user);
+      setAuthNotice("Desktop session token rotated.");
+    } catch (err) {
+      setAccessToken(null);
+      setRefreshToken(null);
+      setUser(null);
+      setAuthError(err instanceof Error ? err.message : "Session refresh failed");
+    }
+  };
+
+  const handleLogout = async () => {
+    setAuthError(null);
+    if (accessToken) {
+      await performDesktopRequest(apiBaseUrl, {
+        method: "POST",
+        path: "/auth/logout",
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
+      })
+        .then((res) => JSON.parse(res.bodyText) as MessageResponse)
+        .catch(() => undefined);
     }
     setAccessToken(null);
+    setRefreshToken(null);
     setUser(null);
+    setAuthNotice("Signed out.");
   };
 
   return (
@@ -138,6 +192,11 @@ export default function App() {
         </div>
       </section>
 
+      {authNotice && (
+        <p className="rounded border border-emerald-700 bg-emerald-950/60 p-2.5 text-xs text-emerald-200">
+          {authNotice}
+        </p>
+      )}
       {!user ? (
         <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
           <h2 className="text-sm font-semibold text-slate-200">Sign In to ATLAS Backend</h2>
@@ -179,13 +238,24 @@ export default function App() {
               {user.email} · {user.email_verified ? "Verified" : "Unverified"}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void handleLogout()}
-            className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs hover:bg-slate-800"
-          >
-            Sign Out
-          </button>
+          <div className="flex gap-2">
+            {refreshToken && (
+              <button
+                type="button"
+                onClick={() => void handleRefreshSession()}
+                className="rounded-lg border border-cyan-700 px-3 py-1.5 text-xs text-cyan-300 hover:bg-cyan-950"
+              >
+                Rotate Token
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs hover:bg-slate-800"
+            >
+              Sign Out
+            </button>
+          </div>
         </section>
       )}
     </main>
