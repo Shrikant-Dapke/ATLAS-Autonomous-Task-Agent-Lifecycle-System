@@ -40,7 +40,7 @@ async def test_resend_provider_sends_expected_request() -> None:
 
 
 @pytest.mark.asyncio
-async def test_resend_provider_raises_on_api_error() -> None:
+async def test_resend_provider_raises_non_retryable_on_permanent_4xx() -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(422, json={"message": "Invalid from address"})
 
@@ -51,7 +51,7 @@ async def test_resend_provider_raises_on_api_error() -> None:
             from_address="ATLAS <noreply@atlas.dev>",
             client=client,
         )
-        with pytest.raises(EmailDeliveryError):
+        with pytest.raises(EmailDeliveryError) as exc_info:
             await provider.send_email(
                 EmailMessage(
                     to="user@example.com",
@@ -60,3 +60,78 @@ async def test_resend_provider_raises_on_api_error() -> None:
                     text_body="hi",
                 )
             )
+    assert exc_info.value.retryable is False
+
+
+@pytest.mark.asyncio
+async def test_resend_provider_retryable_on_429_and_guards_malformed_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def rate_limit_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, json={"message": "Too many requests"})
+
+    transport = httpx.MockTransport(rate_limit_handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        provider = ResendEmailProvider(
+            api_key="re_test_secret",
+            from_address="ATLAS <noreply@atlas.dev>",
+            client=client,
+        )
+        with pytest.raises(EmailDeliveryError) as exc_info:
+            await provider.send_email(
+                EmailMessage(
+                    to="user@example.com",
+                    subject="Test",
+                    html_body="<p>hi</p>",
+                    text_body="hi",
+                )
+            )
+    assert exc_info.value.retryable is True
+
+    # Verify non-JSON 200 response raises EmailDeliveryError (not raw JSONDecodeError)
+    def html_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html>not json</html>")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(html_handler)) as client:
+        provider = ResendEmailProvider(
+            api_key="re_test_secret",
+            from_address="ATLAS <noreply@atlas.dev>",
+            client=client,
+        )
+        with pytest.raises(EmailDeliveryError) as json_exc:
+            await provider.send_email(
+                EmailMessage(
+                    to="user@example.com",
+                    subject="Test",
+                    html_body="<p>hi</p>",
+                    text_body="hi",
+                )
+            )
+    assert json_exc.value.retryable is False
+
+    # Verify PII email is hashed (never plaintext) in resend_email_sent logs
+    log_calls: list[dict[str, object]] = []
+
+    def capture_info(event: str, **kwargs: object) -> None:
+        log_calls.append({"event": event, **kwargs})
+
+    monkeypatch.setattr("atlas.email.resend_provider.logger.info", capture_info)
+    ok_transport = httpx.MockTransport(lambda _r: httpx.Response(200, json={"id": "re_ok"}))
+    async with httpx.AsyncClient(transport=ok_transport) as client:
+        provider = ResendEmailProvider(
+            api_key="re_test_secret",
+            from_address="ATLAS <noreply@atlas.dev>",
+            client=client,
+        )
+        await provider.send_email(
+            EmailMessage(
+                to="secret-recipient@example.com",
+                subject="Test",
+                html_body="<p>hi</p>",
+                text_body="hi",
+            )
+        )
+    assert len(log_calls) == 1
+    assert "to" not in log_calls[0]
+    assert "secret-recipient@example.com" not in str(log_calls[0])
+    assert "recipient_hash" in log_calls[0]

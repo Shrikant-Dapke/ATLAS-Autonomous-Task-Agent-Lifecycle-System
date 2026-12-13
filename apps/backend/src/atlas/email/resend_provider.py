@@ -1,11 +1,18 @@
 """Resend transactional email provider (backend-only credentials)."""
 
+import hashlib
+
 import httpx
 
 from atlas.core.logging import get_logger
 from atlas.email.base import EmailDeliveryError, EmailMessage, EmailProvider, EmailSendResult
 
 logger = get_logger(__name__)
+
+
+def _recipient_digest(email: str) -> str:
+    normalized = email.strip().lower().encode("utf-8")
+    return hashlib.sha256(normalized).hexdigest()[:16]
 
 
 class ResendEmailProvider(EmailProvider):
@@ -50,19 +57,41 @@ class ResendEmailProvider(EmailProvider):
                     response = await client.post(self.API_URL, json=payload, headers=headers)
         except httpx.HTTPError as exc:
             logger.error("resend_request_failed", error=str(exc))
-            raise EmailDeliveryError(f"Resend network error: {exc}") from exc
+            raise EmailDeliveryError(f"Resend network error: {exc}", retryable=True) from exc
 
         if response.status_code >= 400:
+            retryable = response.status_code == 429 or response.status_code >= 500
             logger.error(
                 "resend_delivery_rejected",
                 status_code=response.status_code,
+                retryable=retryable,
                 response_text=response.text[:300],
             )
-            raise EmailDeliveryError(f"Resend API returned HTTP {response.status_code}")
+            raise EmailDeliveryError(
+                f"Resend API returned HTTP {response.status_code}",
+                retryable=retryable,
+            )
 
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError as exc:
+            logger.error("resend_invalid_json_response", status_code=response.status_code)
+            raise EmailDeliveryError(
+                "Resend API returned malformed JSON response", retryable=False
+            ) from exc
+
+        if not isinstance(data, dict):
+            logger.error("resend_unexpected_payload_type", payload_type=type(data).__name__)
+            raise EmailDeliveryError(
+                "Resend API returned unexpected response payload", retryable=False
+            )
+
         message_id = str(data.get("id", ""))
-        logger.info("resend_email_sent", message_id=message_id, to=str(message.to))
+        logger.info(
+            "resend_email_sent",
+            message_id=message_id,
+            recipient_hash=_recipient_digest(str(message.to)),
+        )
         return EmailSendResult(provider=self.provider_name, message_id=message_id, accepted=True)
 
     async def health_check(self) -> bool:

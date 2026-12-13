@@ -8,6 +8,10 @@ from pydantic import BaseModel, EmailStr
 class EmailDeliveryError(Exception):
     """Raised when an email provider fails to send a message."""
 
+    def __init__(self, message: str, *, retryable: bool = True) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
 
 class EmailMessage(BaseModel):
     """Normalized outbound email message."""

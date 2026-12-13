@@ -1,6 +1,8 @@
 """FastAPI dependencies for authentication, services, and rate limiting."""
 
+import ipaddress
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import sqlalchemy as sa
@@ -58,7 +60,11 @@ def get_rate_limiter(
     request: Request, settings: Settings = Depends(get_app_settings)
 ) -> RateLimiter:
     redis_client = getattr(request.app.state, "redis", None) or get_redis_client()
-    return RateLimiter(redis=redis_client, enabled=settings.rate_limit_enabled)
+    return RateLimiter(
+        redis=redis_client,
+        enabled=settings.rate_limit_enabled,
+        fail_closed=settings.is_rate_limit_fail_closed(),
+    )
 
 
 def get_auth_service(
@@ -78,6 +84,51 @@ def get_auth_service(
     )
 
 
+def _is_ip_in_networks(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    networks: Sequence[ipaddress.IPv4Network | ipaddress.IPv6Network],
+) -> bool:
+    return any(address in net for net in networks)
+
+
+def resolve_client_ip(
+    peer_ip: str | None,
+    x_forwarded_for: str | None,
+    trusted_proxy_networks: Sequence[ipaddress.IPv4Network | ipaddress.IPv6Network],
+) -> str | None:
+    """Resolve client IP trusting the socket peer first and walking XFF right-to-left."""
+    if not peer_ip:
+        return None
+    try:
+        peer_addr = ipaddress.ip_address(peer_ip.strip())
+    except ValueError:
+        return peer_ip
+
+    # Only honor X-Forwarded-For when the direct TCP peer is an explicitly trusted proxy.
+    if not trusted_proxy_networks or not _is_ip_in_networks(peer_addr, trusted_proxy_networks):
+        return str(peer_addr)
+
+    if not x_forwarded_for:
+        return str(peer_addr)
+
+    # Walk right-to-left: nearest proxy appended the previous hop's IP, whereas leftmost
+    # entries can be freely forged by untrusted clients.
+    last_valid_ip = str(peer_addr)
+    for raw_hop in reversed(x_forwarded_for.split(",")):
+        hop = raw_hop.strip()
+        if not hop:
+            continue
+        try:
+            hop_addr = ipaddress.ip_address(hop)
+        except ValueError:
+            return last_valid_ip
+        last_valid_ip = str(hop_addr)
+        if not _is_ip_in_networks(hop_addr, trusted_proxy_networks):
+            return last_valid_ip
+
+    return last_valid_ip
+
+
 def extract_request_metadata(
     request: Request,
     device_name: str | None = None,
@@ -85,13 +136,11 @@ def extract_request_metadata(
 ) -> RequestMetadata:
     peer_ip = request.client.host if request.client else None
     cfg = settings or get_app_settings(request)
-    trusted = {ip.strip() for ip in cfg.trusted_proxy_ips if ip.strip()}
-
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded and peer_ip is not None and peer_ip in trusted:
-        ip_address = forwarded.split(",")[0].strip() or peer_ip
-    else:
-        ip_address = peer_ip
+    ip_address = resolve_client_ip(
+        peer_ip=peer_ip,
+        x_forwarded_for=request.headers.get("X-Forwarded-For"),
+        trusted_proxy_networks=cfg.get_trusted_proxy_networks(),
+    )
 
     return RequestMetadata(
         ip_address=ip_address,
