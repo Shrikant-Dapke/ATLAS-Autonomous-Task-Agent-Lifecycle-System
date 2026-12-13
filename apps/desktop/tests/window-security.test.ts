@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   API_REQUEST_TIMEOUT_MS,
+  DESKTOP_TRANSPORT_HEADER,
   MAX_API_BODY_BYTES,
+  MAX_API_RESPONSE_BYTES,
   buildValidatedApiUrl,
   getSecureWebPreferences,
   isAllowedExternalUrl,
   isAllowedNavigationUrl,
+  isTrustedSenderFrameUrl,
   validateApiRequest,
 } from "../src/main/window-security";
 
@@ -33,16 +36,20 @@ describe("Electron window security hardening", () => {
     expect(isAllowedExternalUrl("not-a-url")).toBe(false);
   });
 
-  it("blocks top-level navigation outside dev origin or packaged renderer index.html", () => {
+  it("blocks top-level navigation and untrusted IPC sender frames with Windows drive-case parity", () => {
     const devOrigin = "http://localhost:5173";
     const rendererUrl = "file:///D:/atlas/out/renderer/index.html";
 
     expect(isAllowedNavigationUrl("http://localhost:5173/dashboard", devOrigin, rendererUrl)).toBe(
       true,
     );
-    expect(isAllowedNavigationUrl("file:///D:/atlas/out/renderer/index.html", undefined, rendererUrl)).toBe(
-      true,
-    );
+    expect(
+      isAllowedNavigationUrl("file:///d:/atlas/out/renderer/index.html", undefined, rendererUrl, "win32"),
+    ).toBe(true);
+    expect(
+      isTrustedSenderFrameUrl("file:///D:/atlas/out/renderer/index.html", undefined, rendererUrl, "win32"),
+    ).toBe(true);
+    expect(isTrustedSenderFrameUrl(undefined, devOrigin, rendererUrl)).toBe(false);
 
     expect(isAllowedNavigationUrl("https://evil.example.com", devOrigin, rendererUrl)).toBe(false);
     expect(isAllowedNavigationUrl("file:///C:/Windows/System32/calc.exe", devOrigin, rendererUrl)).toBe(
@@ -52,25 +59,26 @@ describe("Electron window security hardening", () => {
   });
 });
 
-describe("Desktop IPC API proxy validation (distinct non-cookie auth flow)", () => {
-  it("allows health, ready, and desktop auth endpoints with explicit Bearer and refresh_token", () => {
+describe("Desktop IPC API proxy validation (dual pre/post-normalization + desktop channel)", () => {
+  it("allows health, ready, and /auth/desktop/* endpoints with explicit Bearer and refresh_token", () => {
     expect(API_REQUEST_TIMEOUT_MS).toBe(10_000);
+    expect(MAX_API_RESPONSE_BYTES).toBe(262_144);
 
     const loginReq = validateApiRequest({
       method: "post",
-      path: "/auth/login",
+      path: "/auth/desktop/login",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email: "desk@example.com", password: "StrongPassword1" }),
     });
     expect(loginReq.method).toBe("POST");
     expect(loginReq.headers).toEqual({ "content-type": "application/json" });
     expect(buildValidatedApiUrl("http://localhost:8000/api/v1", loginReq.path)).toBe(
-      "http://localhost:8000/api/v1/auth/login",
+      "http://localhost:8000/api/v1/auth/desktop/login",
     );
 
     const refreshReq = validateApiRequest({
       method: "POST",
-      path: "/auth/refresh",
+      path: "/auth/desktop/refresh",
       headers: {
         Authorization: "Bearer access-1",
         "Content-Type": "application/json",
@@ -79,29 +87,61 @@ describe("Desktop IPC API proxy validation (distinct non-cookie auth flow)", () 
     });
     expect(refreshReq.headers.authorization).toBe("Bearer access-1");
     expect(refreshReq.headers.cookie).toBeUndefined();
+    expect(refreshReq.headers[DESKTOP_TRANSPORT_HEADER]).toBeUndefined();
+
+    expect(buildValidatedApiUrl("http://localhost:8000/api/v1", "/auth/sessions/123")).toBe(
+      "http://localhost:8000/api/v1/auth/sessions/123",
+    );
   });
 
-  it("rejects arbitrary URLs, disallowed paths/methods, cookie/proxy headers, and oversized bodies", () => {
+  it("rejects percent-encoded traversal before AND after URL normalization", () => {
+    // Pre-normalization check blocks raw & encoded traversal/separators
+    for (const badPath of [
+      "/auth/../admin",
+      "/auth/%2e%2e/%2e%2e/%2e%2e/admin/secrets",
+      "/auth/desktop/%2e%2e/login",
+      "/auth/%252e%252e/admin",
+      "/auth/desktop/login%2f..%2fadmin",
+      "/auth/desktop/login#fragment",
+      "/auth/desktop/login\\..\\admin",
+    ]) {
+      expect(() => validateApiRequest({ method: "GET", path: badPath })).toThrow();
+    }
+
+    // Post-normalization defense-in-depth inside buildValidatedApiUrl catches traversal even alone
+    expect(() =>
+      buildValidatedApiUrl("http://localhost:8000/api/v1", "/auth/desktop/../../admin/secrets"),
+    ).toThrow();
+    expect(() =>
+      buildValidatedApiUrl("http://localhost:8000/api/v1", "/auth/%2e%2e/%2e%2e/admin/secrets"),
+    ).toThrow();
+  });
+
+  it("rejects web-only paths, transport header spoofing, arbitrary URLs, and oversized bodies", () => {
+    expect(() => validateApiRequest({ method: "POST", path: "/auth/login", body: "{}" })).toThrow();
+    expect(() => validateApiRequest({ method: "POST", path: "/auth/refresh", body: "{}" })).toThrow();
     expect(() => validateApiRequest({ method: "GET", path: "https://evil.com/steal" })).toThrow();
     expect(() => validateApiRequest({ method: "GET", path: "//evil.com/steal" })).toThrow();
-    expect(() => validateApiRequest({ method: "GET", path: "/auth/../admin" })).toThrow();
     expect(() => validateApiRequest({ method: "GET", path: "/admin/secrets" })).toThrow();
     expect(() => validateApiRequest({ method: "PUT", path: "/auth/me" })).toThrow();
-    expect(() =>
-      validateApiRequest({
-        method: "GET",
-        path: "/auth/me",
-        headers: { Cookie: "atlas_refresh_token=stolen" },
-      }),
-    ).toThrow();
-    expect(() =>
-      validateApiRequest({
-        method: "POST",
-        path: "/auth/login",
-        headers: { "X-Forwarded-For": "127.0.0.1" },
-        body: "{}",
-      }),
-    ).toThrow();
+
+    for (const forbiddenHeader of [
+      DESKTOP_TRANSPORT_HEADER,
+      "Origin",
+      "Cookie",
+      "Sec-Fetch-Mode",
+      "X-Forwarded-For",
+    ]) {
+      expect(() =>
+        validateApiRequest({
+          method: "POST",
+          path: "/auth/desktop/login",
+          headers: { [forbiddenHeader]: "spoof" },
+          body: "{}",
+        }),
+      ).toThrow();
+    }
+
     expect(() =>
       validateApiRequest({
         method: "GET",
@@ -112,7 +152,7 @@ describe("Desktop IPC API proxy validation (distinct non-cookie auth flow)", () 
     expect(() =>
       validateApiRequest({
         method: "POST",
-        path: "/auth/login",
+        path: "/auth/desktop/login",
         body: "x".repeat(MAX_API_BODY_BYTES + 1),
       }),
     ).toThrow();

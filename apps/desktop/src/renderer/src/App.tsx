@@ -15,24 +15,24 @@ declare global {
   }
 }
 
-async function performDesktopRequest(
-  baseUrl: string,
-  req: DesktopApiRequest,
-): Promise<DesktopApiResponse> {
-  if (typeof window !== "undefined" && window.atlasDesktop) {
-    return window.atlasDesktop.apiRequest(req);
+async function performDesktopRequest(req: DesktopApiRequest): Promise<DesktopApiResponse> {
+  if (typeof window === "undefined" || !window.atlasDesktop) {
+    throw new Error("Desktop IPC bridge unavailable.");
   }
-  const res = await fetch(`${baseUrl}${req.path}`, {
-    method: req.method ?? "GET",
-    headers: req.headers,
-    body: req.body,
-    credentials: "omit",
-  });
-  return { status: res.status, ok: res.ok, bodyText: await res.text() };
+  return window.atlasDesktop.apiRequest(req);
+}
+
+function safeParseJson<T>(bodyText: string): T | null {
+  if (!bodyText) return null;
+  try {
+    return JSON.parse(bodyText) as T;
+  } catch {
+    return null;
+  }
 }
 
 export default function App() {
-  const [apiBaseUrl, setApiBaseUrl] = useState("http://localhost:8000/api/v1");
+  const [apiBaseUrl, setApiBaseUrl] = useState("IPC Main Proxy");
   const [platform, setPlatform] = useState("desktop");
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [ready, setReady] = useState<ReadyResponse | null>(null);
@@ -48,15 +48,32 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
 
-  const refreshBackendStatus = useCallback(async (baseUrl: string) => {
+  const refreshBackendStatus = useCallback(async () => {
     setStatusError(null);
     try {
-      const hRes = await performDesktopRequest(baseUrl, { method: "GET", path: "/health" });
-      if (!hRes.ok) throw new Error(`HTTP ${hRes.status}`);
-      setHealth(JSON.parse(hRes.bodyText) as HealthResponse);
+      const hRes = await performDesktopRequest({ method: "GET", path: "/health" });
+      const parsedHealth = safeParseJson<HealthResponse | ApiErrorEnvelope>(hRes.bodyText);
+      if (!hRes.ok || !parsedHealth || "error" in parsedHealth) {
+        throw new Error(
+          parsedHealth && "error" in parsedHealth
+            ? parsedHealth.error.message
+            : `HTTP ${hRes.status}`,
+        );
+      }
+      setHealth(parsedHealth);
 
-      const rRes = await performDesktopRequest(baseUrl, { method: "GET", path: "/ready" });
-      setReady(JSON.parse(rRes.bodyText) as ReadyResponse);
+      const rRes = await performDesktopRequest({ method: "GET", path: "/ready" });
+      const parsedReady = safeParseJson<ReadyResponse | ApiErrorEnvelope>(rRes.bodyText);
+      if (
+        parsedReady &&
+        !("error" in parsedReady) &&
+        parsedReady.components?.database &&
+        parsedReady.components?.redis
+      ) {
+        setReady(parsedReady);
+      } else {
+        setReady(null);
+      }
     } catch (err) {
       setHealth(null);
       setReady(null);
@@ -69,27 +86,28 @@ export default function App() {
       void window.atlasDesktop.getAppInfo().then((info) => {
         setApiBaseUrl(info.apiBaseUrl);
         setPlatform(`${info.name} v${info.version} (${info.platform})`);
-        void refreshBackendStatus(info.apiBaseUrl);
+        void refreshBackendStatus();
       });
     } else {
-      void refreshBackendStatus(apiBaseUrl);
+      setStatusError("Desktop IPC bridge unavailable.");
     }
-  }, [apiBaseUrl, refreshBackendStatus]);
+  }, [refreshBackendStatus]);
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
     setAuthError(null);
     setAuthNotice(null);
     try {
-      const res = await performDesktopRequest(apiBaseUrl, {
+      const res = await performDesktopRequest({
         method: "POST",
-        path: "/auth/login",
+        path: "/auth/desktop/login",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ email, password, device_name: `Desktop (${platform})` }),
       });
-      const data = JSON.parse(res.bodyText) as TokenPairResponse | ApiErrorEnvelope;
-      if (!res.ok || "error" in data) {
-        const msg = "error" in data ? data.error.message : "Sign in failed";
+      const data = safeParseJson<TokenPairResponse | ApiErrorEnvelope>(res.bodyText);
+      if (!res.ok || !data || "error" in data) {
+        const msg =
+          data && "error" in data ? data.error.message : `Sign in failed (HTTP ${res.status})`;
         throw new Error(msg);
       }
       setAccessToken(data.access_token);
@@ -107,15 +125,18 @@ export default function App() {
     setAuthError(null);
     setAuthNotice(null);
     try {
-      const res = await performDesktopRequest(apiBaseUrl, {
+      const res = await performDesktopRequest({
         method: "POST",
-        path: "/auth/refresh",
+        path: "/auth/desktop/refresh",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ refresh_token: refreshToken }),
       });
-      const data = JSON.parse(res.bodyText) as TokenPairResponse | ApiErrorEnvelope;
-      if (!res.ok || "error" in data) {
-        const msg = "error" in data ? data.error.message : "Session refresh failed";
+      const data = safeParseJson<TokenPairResponse | ApiErrorEnvelope>(res.bodyText);
+      if (!res.ok || !data || "error" in data) {
+        const msg =
+          data && "error" in data
+            ? data.error.message
+            : `Session refresh failed (HTTP ${res.status})`;
         throw new Error(msg);
       }
       setAccessToken(data.access_token);
@@ -133,16 +154,16 @@ export default function App() {
   const handleLogout = async () => {
     setAuthError(null);
     if (accessToken) {
-      await performDesktopRequest(apiBaseUrl, {
+      await performDesktopRequest({
         method: "POST",
-        path: "/auth/logout",
+        path: "/auth/desktop/logout",
         headers: {
           authorization: `Bearer ${accessToken}`,
           "content-type": "application/json",
         },
-        body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
+        body: "{}",
       })
-        .then((res) => JSON.parse(res.bodyText) as MessageResponse)
+        .then((res) => safeParseJson<MessageResponse>(res.bodyText))
         .catch(() => undefined);
     }
     setAccessToken(null);
@@ -162,7 +183,7 @@ export default function App() {
         </div>
         <button
           type="button"
-          onClick={() => void refreshBackendStatus(apiBaseUrl)}
+          onClick={() => void refreshBackendStatus()}
           className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs hover:bg-slate-800"
         >
           Check Backend

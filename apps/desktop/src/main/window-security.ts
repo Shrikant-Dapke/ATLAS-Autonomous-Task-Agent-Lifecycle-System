@@ -1,3 +1,6 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
 export interface SecureWebPreferences {
   preload: string;
   contextIsolation: true;
@@ -21,14 +24,17 @@ export interface ValidatedApiRequest {
   body?: string;
 }
 
+export const DESKTOP_TRANSPORT_HEADER = "x-atlas-desktop-client";
+export const DESKTOP_TRANSPORT_VALUE = "electron-ipc";
+
 export const ALLOWED_API_METHODS = new Set(["GET", "POST", "PATCH", "DELETE"]);
-export const ALLOWED_API_PATH_PREFIXES = ["/health", "/ready", "/auth/"] as const;
 export const ALLOWED_API_REQUEST_HEADERS = new Set([
   "authorization",
   "content-type",
   "accept",
 ]);
 export const MAX_API_BODY_BYTES = 65_536;
+export const MAX_API_RESPONSE_BYTES = 262_144;
 export const API_REQUEST_TIMEOUT_MS = 10_000;
 
 export function getSecureWebPreferences(preloadPath: string): SecureWebPreferences {
@@ -64,25 +70,66 @@ export function isAllowedNavigationUrl(
   targetUrl: string,
   allowedDevOrigin?: string,
   allowedRendererFileUrl?: string,
+  platform: NodeJS.Platform = process.platform,
 ): boolean {
   try {
     const parsed = new URL(targetUrl);
     if (allowedDevOrigin && parsed.origin === allowedDevOrigin) {
       return true;
     }
-    if (allowedRendererFileUrl) {
-      const normalizedTarget = `${parsed.origin}${parsed.pathname}`;
+    if (allowedRendererFileUrl && parsed.protocol === "file:") {
       const rendererParsed = new URL(allowedRendererFileUrl);
-      const normalizedRenderer = `${rendererParsed.origin}${rendererParsed.pathname}`;
-      if (parsed.protocol === "file:" && normalizedTarget === normalizedRenderer) {
-        return true;
+      if (rendererParsed.protocol !== "file:") {
+        return false;
       }
+      if (platform === "win32") {
+        const targetPath = path.win32.normalize(fileURLToPath(parsed)).toLowerCase();
+        const rendererPath = path.win32.normalize(fileURLToPath(rendererParsed)).toLowerCase();
+        return targetPath === rendererPath;
+      }
+      return parsed.pathname === rendererParsed.pathname;
     }
     return false;
   } catch {
     return false;
   }
 }
+
+export function isTrustedSenderFrameUrl(
+  frameUrl: string | undefined,
+  allowedDevOrigin?: string,
+  allowedRendererFileUrl?: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!frameUrl) {
+    return false;
+  }
+  return isAllowedNavigationUrl(frameUrl, allowedDevOrigin, allowedRendererFileUrl, platform);
+}
+
+export function isAllowedApiSubPath(pathOnly: string): boolean {
+  if (
+    pathOnly === "/health" ||
+    pathOnly === "/ready" ||
+    pathOnly === "/auth/me" ||
+    pathOnly === "/auth/logout-all" ||
+    pathOnly === "/auth/change-password"
+  ) {
+    return true;
+  }
+  if (pathOnly.startsWith("/auth/desktop/") && pathOnly.length > "/auth/desktop/".length) {
+    return true;
+  }
+  if (pathOnly === "/auth/sessions" || pathOnly.startsWith("/auth/sessions/")) {
+    return true;
+  }
+  if (pathOnly === "/auth/oauth/identities" || pathOnly.startsWith("/auth/oauth/identities/")) {
+    return true;
+  }
+  return false;
+}
+
+const PRE_NORMALIZATION_FORBIDDEN_RE = /%2e|%2f|%5c|%25|%00|%0a|%0d|[\r\n\0#\\]/i;
 
 export function validateApiRequest(input: ApiProxyRequestInput): ValidatedApiRequest {
   const method = (input.method ?? "GET").toUpperCase();
@@ -96,18 +143,14 @@ export function validateApiRequest(input: ApiProxyRequestInput): ValidatedApiReq
     !rawPath.startsWith("/") ||
     rawPath.startsWith("//") ||
     rawPath.includes("://") ||
-    rawPath.includes("\\") ||
     rawPath.includes("..") ||
-    /[\r\n\0]/.test(rawPath)
+    PRE_NORMALIZATION_FORBIDDEN_RE.test(rawPath)
   ) {
     throw new Error("Invalid API request path");
   }
 
   const [pathOnly] = rawPath.split("?");
-  const isAllowedPrefix = ALLOWED_API_PATH_PREFIXES.some((prefix) =>
-    prefix.endsWith("/") ? pathOnly.startsWith(prefix) : pathOnly === prefix,
-  );
-  if (!isAllowedPrefix) {
+  if (!isAllowedApiSubPath(pathOnly)) {
     throw new Error(`Disallowed API path: ${pathOnly}`);
   }
 
@@ -148,13 +191,50 @@ export function validateApiRequest(input: ApiProxyRequestInput): ValidatedApiReq
 }
 
 export function buildValidatedApiUrl(apiBaseUrl: string, validatedPath: string): string {
-  const base = new URL(apiBaseUrl.replace(/\/+$/, ""));
+  if (typeof validatedPath !== "string" || PRE_NORMALIZATION_FORBIDDEN_RE.test(validatedPath)) {
+    throw new Error("Invalid API request path before normalization");
+  }
+
+  const normalizedBaseUrl = apiBaseUrl.replace(/\/+$/, "");
+  const base = new URL(normalizedBaseUrl);
   if (base.protocol !== "http:" && base.protocol !== "https:") {
     throw new Error("Invalid backend API base URL protocol");
   }
+
   const target = new URL(`${base.toString()}${validatedPath}`);
-  if (target.origin !== base.origin) {
+  if (
+    target.origin !== base.origin ||
+    target.protocol !== base.protocol ||
+    target.hash !== "" ||
+    target.username !== "" ||
+    target.password !== ""
+  ) {
     throw new Error("API request target origin mismatch");
   }
+
+  const basePath = base.pathname.replace(/\/+$/, "");
+  if (!target.pathname.startsWith(`${basePath}/`)) {
+    throw new Error("Normalized API path escaped base path");
+  }
+
+  const normalizedSubPath = target.pathname.slice(basePath.length);
+  let decodedSubPath: string;
+  try {
+    decodedSubPath = decodeURIComponent(normalizedSubPath);
+  } catch {
+    throw new Error("Malformed percent-encoded API path");
+  }
+
+  if (
+    normalizedSubPath.includes("..") ||
+    normalizedSubPath.includes("//") ||
+    decodedSubPath.includes("..") ||
+    decodedSubPath.includes("\\") ||
+    !isAllowedApiSubPath(normalizedSubPath) ||
+    !isAllowedApiSubPath(decodedSubPath)
+  ) {
+    throw new Error(`Disallowed normalized API path: ${normalizedSubPath}`);
+  }
+
   return target.toString();
 }
