@@ -11,7 +11,7 @@ from atlas.api.deps import (
     get_app_settings,
     get_auth_service,
     get_current_auth_context,
-    get_optional_user_id,
+    get_optional_auth_context,
     get_rate_limiter,
 )
 from atlas.auth.schemas import (
@@ -161,6 +161,7 @@ async def logout(
     meta = extract_request_metadata(request, settings=settings)
     await service.logout(user_id=auth.user.id, session_id=auth.session.id, meta=meta)
     clear_auth_cookies(response, settings)
+    clear_oauth_state_cookie(response, settings)
     return MessageResponse(message="Signed out successfully.")
 
 
@@ -287,6 +288,7 @@ async def logout_all(
     meta = extract_request_metadata(request, settings=settings)
     revoked = await service.logout_all(user_id=auth.user.id, meta=meta)
     clear_auth_cookies(response, settings)
+    clear_oauth_state_cookie(response, settings)
     return MessageResponse(message=f"Signed out of {revoked} active session(s).")
 
 
@@ -441,7 +443,7 @@ async def revoke_session(
 async def oauth_google_start(
     request: Request,
     response: Response,
-    link_user_id: uuid.UUID | None = Depends(get_optional_user_id),
+    link_auth: AuthContext | None = Depends(get_optional_auth_context),
     service: AuthService = Depends(get_auth_service),
     limiter: RateLimiter = Depends(get_rate_limiter),
     settings: Settings = Depends(get_app_settings),
@@ -451,7 +453,10 @@ async def oauth_google_start(
         settings.rate_limit_auth_requests,
         settings.rate_limit_auth_window_seconds,
     )
-    oauth_start, browser_binding = await service.oauth_google_start(link_user_id=link_user_id)
+    oauth_start, browser_binding = await service.oauth_google_start(
+        link_user_id=link_auth.user.id if link_auth else None,
+        link_session_id=link_auth.session.id if link_auth else None,
+    )
     set_oauth_state_cookie(response, browser_binding, settings)
     return oauth_start
 
@@ -460,8 +465,9 @@ async def oauth_google_start(
 async def oauth_google_callback(
     request: Request,
     response: Response,
-    code: str = Query(min_length=1),
-    state: str = Query(min_length=1),
+    code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+    error: str | None = Query(default=None),
     service: AuthService = Depends(get_auth_service),
     limiter: RateLimiter = Depends(get_rate_limiter),
     settings: Settings = Depends(get_app_settings),
@@ -471,6 +477,21 @@ async def oauth_google_callback(
         settings.rate_limit_auth_requests,
         settings.rate_limit_auth_window_seconds,
     )
+    if error is not None or not code or not state:
+        err_resp = JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content=build_error_payload(
+                code="OAUTH_PROVIDER_ERROR" if error is not None else "OAUTH_CALLBACK_INVALID",
+                message=(
+                    "Google OAuth sign-in was cancelled or denied."
+                    if error is not None
+                    else "Missing required OAuth callback code or state."
+                ),
+                request_id=getattr(request.state, "request_id", "unknown"),
+            ),
+        )
+        clear_oauth_state_cookie(err_resp, settings)
+        return err_resp
     meta = extract_request_metadata(request, device_name="google-oauth", settings=settings)
     binding_cookie = request.cookies.get(settings.oauth_state_cookie_name)
     try:

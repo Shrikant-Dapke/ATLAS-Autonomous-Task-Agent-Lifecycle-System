@@ -260,3 +260,78 @@ async def test_google_oauth_state_cookie_binding_mismatch_missing_and_callback_f
     )
     assert retry_cb.status_code == 200
     assert retry_cb.json()["user"]["email"] == "recovered@example.com"
+
+
+@pytest.mark.asyncio
+async def test_google_oauth_provider_error_clears_cookie_and_revoked_link_session_rejected(
+    app_client: AsyncClient, fake_google_oauth: Any
+) -> None:
+    # 1) Provider error callback clears atlas_oauth_state cookie and returns sanitized 400
+    start = await app_client.get("/api/v1/auth/oauth/google/start")
+    assert start.status_code == 200
+    assert app_client.cookies.get("atlas_oauth_state")
+
+    denied = await app_client.get(
+        "/api/v1/auth/oauth/google/callback",
+        params={"error": "access_denied", "error_description": "User<script>denied"},
+    )
+    assert denied.status_code == 400
+    assert denied.json()["error"]["code"] == "OAUTH_PROVIDER_ERROR"
+    assert "<script>" not in denied.text
+    assert any(
+        "atlas_oauth_state=" in hdr and "max-age=0" in hdr.lower()
+        for hdr in denied.headers.get_list("set-cookie")
+    )
+
+    missing_params = await app_client.get("/api/v1/auth/oauth/google/callback")
+    assert missing_params.status_code == 400
+    assert missing_params.json()["error"]["code"] == "OAUTH_CALLBACK_INVALID"
+    assert any(
+        "atlas_oauth_state=" in hdr and "max-age=0" in hdr.lower()
+        for hdr in missing_params.headers.get_list("set-cookie")
+    )
+
+    # 2) Authenticated link session logged out before callback -> link callback rejected
+    reg = await app_client.post(
+        "/api/v1/auth/register",
+        json={"email": "link-logout@example.com", "password": "StrongPassword1"},
+    )
+    assert reg.status_code == 201
+    access_token = reg.json()["access_token"]
+    csrf = app_client.cookies.get("atlas_csrf_token")
+    assert csrf
+
+    link_start = await app_client.get(
+        "/api/v1/auth/oauth/google/start",
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
+    assert link_start.status_code == 200
+    link_state = link_start.json()["state"]
+    saved_oauth_cookie = app_client.cookies.get("atlas_oauth_state")
+    assert saved_oauth_cookie
+
+    logout_res = await app_client.post(
+        "/api/v1/auth/logout",
+        headers={"Authorization": f"Bearer {access_token}", "X-CSRF-Token": csrf},
+    )
+    assert logout_res.status_code == 200
+    # Logout itself also clears atlas_oauth_state
+    assert any(
+        "atlas_oauth_state=" in hdr and "max-age=0" in hdr.lower()
+        for hdr in logout_res.headers.get_list("set-cookie")
+    )
+
+    # Re-attach stale oauth state cookie manually; originating link session is revoked
+    app_client.cookies.set("atlas_oauth_state", saved_oauth_cookie)
+    fake_google_oauth.next_user = GoogleUserInfo(
+        sub="google-sub-after-logout",
+        email="link-logout@example.com",
+        email_verified=True,
+        name="After Logout",
+    )
+    rejected_link = await app_client.get(
+        "/api/v1/auth/oauth/google/callback",
+        params={"code": "link-code", "state": link_state},
+    )
+    assert rejected_link.status_code == 401
+    assert rejected_link.json()["error"]["code"] == "SESSION_REVOKED"

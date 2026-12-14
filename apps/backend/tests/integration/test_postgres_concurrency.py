@@ -13,9 +13,10 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from atlas.audit.models import AuditLog
-from atlas.auth.models import User, UserSession
+from atlas.auth.models import OAuthIdentity, User, UserSession
 from atlas.auth.oauth_google import GoogleUserInfo
 from atlas.auth.security import DESKTOP_TRANSPORT_HEADER, DESKTOP_TRANSPORT_VALUE
+from atlas.auth.service import AuthService
 from atlas.core.config import Settings
 from atlas.db.session import create_engine, create_session_factory, get_db_session
 from atlas.email.mock_provider import InMemoryEmailProvider
@@ -332,3 +333,474 @@ async def test_pg_concurrent_oauth_callback_single_use_state(
 
     statuses = await asyncio.gather(_callback(), _callback())
     assert sorted(statuses) == [200, 401]
+
+
+async def _run_reset_vs_refresh_case(
+    pg_harness: _PgConcurrencyHarness,
+    monkeypatch: pytest.MonkeyPatch,
+    order: str,
+) -> None:
+    from atlas.auth.service import RequestMetadata
+    from atlas.core.errors import AuthenticationError
+
+    email = f"pg-det-reset-{order}-{uuid.uuid4().hex[:8]}@example.com"
+    pg_harness.created_emails.append(email)
+    transport = ASGITransport(app=pg_harness.app)  # type: ignore[arg-type]
+
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        reg = await client.post(
+            "/api/v1/auth/desktop/register",
+            headers=DESKTOP_HEADERS,
+            json={"email": email, "password": "StrongPassword1"},
+        )
+        assert reg.status_code == 201
+        raw_refresh = reg.json()["refresh_token"]
+        user_id = uuid.UUID(reg.json()["user"]["id"])
+
+        forgot = await client.post("/api/v1/auth/forgot-password", json={"email": email})
+        assert forgot.status_code == 200
+        reset_match = re.search(
+            r"token:\s*([A-Za-z0-9_-]+)", pg_harness.outbox.outbox[-1].text_body
+        )
+        assert reset_match is not None
+        reset_token = reset_match.group(1)
+
+    first_acquired = asyncio.Event()
+    second_waiting = asyncio.Event()
+    orig_lock_user = AuthService._lock_user
+
+    async def _coordinated_lock_user(
+        self: AuthService, target_user_id: uuid.UUID
+    ) -> User | None:
+        # Tag calls via asyncio Task name to force deterministic lock ordering
+        task = asyncio.current_task()
+        name = task.get_name() if task else ""
+        if (order == "reset_first" and name == "reset_task") or (
+            order == "refresh_first" and name == "refresh_task"
+        ):
+            locked = await orig_lock_user(self, target_user_id)
+            first_acquired.set()
+            await asyncio.wait_for(second_waiting.wait(), timeout=5.0)
+            await asyncio.sleep(0.05)  # Allow peer to block on PG row lock before commit
+            return locked
+        await asyncio.wait_for(first_acquired.wait(), timeout=5.0)
+        second_waiting.set()
+        return await orig_lock_user(self, target_user_id)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(AuthService, "_lock_user", _coordinated_lock_user)
+
+        async def _run_refresh() -> int:
+            async with pg_harness.factory() as db:
+                svc = AuthService(
+                    db=db,
+                    redis=pg_harness.redis,
+                    settings=pg_harness.app.state.settings,  # type: ignore[attr-defined]
+                    email_provider=pg_harness.outbox,
+                    google_client=_ConcurrentFakeGoogleOAuth(email),
+                )
+                try:
+                    await svc.refresh(
+                        raw_refresh_token=raw_refresh,
+                        meta=RequestMetadata(ip_address="127.0.0.1"),
+                        expected_channel="desktop",
+                    )
+                    return 200
+                except AuthenticationError:
+                    return 401
+
+        async def _run_reset() -> int:
+            async with pg_harness.factory() as db:
+                svc = AuthService(
+                    db=db,
+                    redis=pg_harness.redis,
+                    settings=pg_harness.app.state.settings,  # type: ignore[attr-defined]
+                    email_provider=pg_harness.outbox,
+                    google_client=_ConcurrentFakeGoogleOAuth(email),
+                )
+                await svc.reset_password(
+                    raw_token=reset_token,
+                    new_password="ResetStrongPassword2",
+                    meta=RequestMetadata(ip_address="127.0.0.1"),
+                )
+                return 200
+
+        refresh_task = asyncio.create_task(_run_refresh(), name="refresh_task")
+        reset_task = asyncio.create_task(_run_reset(), name="reset_task")
+        refresh_status, reset_status = await asyncio.gather(refresh_task, reset_task)
+
+    assert reset_status == 200
+    if order == "reset_first":
+        assert refresh_status == 401
+    else:
+        assert refresh_status == 200
+
+    async with pg_harness.factory() as check_db:
+        active_sessions = (
+            await check_db.scalars(
+                sa.select(UserSession).where(
+                    UserSession.user_id == user_id,
+                    UserSession.revoked_at.is_(None),
+                )
+            )
+        ).all()
+        assert active_sessions == []
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_pg_deterministic_refresh_vs_reset_password_no_surviving_sessions(
+    pg_harness: _PgConcurrencyHarness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prove Global Lock Order prevents AB-BA deadlocks and 0 sessions survive reset_password."""
+    await _run_reset_vs_refresh_case(pg_harness, monkeypatch, "reset_first")
+    await _run_reset_vs_refresh_case(pg_harness, monkeypatch, "refresh_first")
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_pg_deterministic_family_advisory_lock_prevents_phantom_session(
+    pg_harness: _PgConcurrencyHarness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    email = f"pg-det-fam-{uuid.uuid4().hex[:10]}@example.com"
+    pg_harness.created_emails.append(email)
+    transport = ASGITransport(app=pg_harness.app)  # type: ignore[arg-type]
+
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        reg = await client.post(
+            "/api/v1/auth/desktop/register",
+            headers=DESKTOP_HEADERS,
+            json={"email": email, "password": "StrongPassword1"},
+        )
+        assert reg.status_code == 201
+        raw_refresh = reg.json()["refresh_token"]
+        session_id = uuid.UUID(reg.json()["session_id"])
+
+    barrier = asyncio.Barrier(2)
+    orig_lock = AuthService._lock_user
+
+    async def _barrier_lock_user(self: AuthService, target_user_id: uuid.UUID) -> User | None:
+        await asyncio.wait_for(barrier.wait(), timeout=5.0)
+        return await orig_lock(self, target_user_id)
+
+    with monkeypatch.context() as mp:
+        # Synchronize at lock entry after initial unlocked lookup so both race on the family lock
+        mp.setattr(AuthService, "_lock_user", _barrier_lock_user)
+
+        async def _do_refresh(tok: str = raw_refresh) -> tuple[int, str | None]:
+            async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+                res = await client.post(
+                    "/api/v1/auth/desktop/refresh",
+                    headers=DESKTOP_HEADERS,
+                    json={"refresh_token": tok},
+                )
+                body = res.json()
+                return res.status_code, body["error"]["code"] if "error" in body else None
+
+        res1, res2 = await asyncio.gather(_do_refresh(), _do_refresh())
+
+    statuses = sorted([res1, res2], key=lambda item: item[0])
+    assert statuses[0] == (200, None)
+    assert statuses[1] == (401, "TOKEN_REUSE_DETECTED")
+
+    async with pg_harness.factory() as check_db:
+        orig = await check_db.scalar(sa.select(UserSession).where(UserSession.id == session_id))
+        assert orig is not None
+        active_in_family = (
+            await check_db.scalars(
+                sa.select(UserSession).where(
+                    UserSession.family_id == orig.family_id,
+                    UserSession.revoked_at.is_(None),
+                )
+            )
+        ).all()
+        assert active_in_family == []
+
+    # Sub-case 2: Rotate tok_0 -> tok_1 cleanly, then race refresh(tok_1) vs replay(tok_0)
+    email2 = f"pg-det-fam2-{uuid.uuid4().hex[:10]}@example.com"
+    pg_harness.created_emails.append(email2)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        reg2 = await client.post(
+            "/api/v1/auth/desktop/register",
+            headers=DESKTOP_HEADERS,
+            json={"email": email2, "password": "StrongPassword1"},
+        )
+        assert reg2.status_code == 201
+        tok_0 = reg2.json()["refresh_token"]
+        sess2_id = uuid.UUID(reg2.json()["session_id"])
+        rot1 = await client.post(
+            "/api/v1/auth/desktop/refresh",
+            headers=DESKTOP_HEADERS,
+            json={"refresh_token": tok_0},
+        )
+        assert rot1.status_code == 200
+        tok_1 = rot1.json()["refresh_token"]
+
+    barrier2 = asyncio.Barrier(2)
+
+    async def _barrier2_lock_user(
+        self: AuthService, target_user_id: uuid.UUID
+    ) -> User | None:
+        await asyncio.wait_for(barrier2.wait(), timeout=5.0)
+        return await orig_lock(self, target_user_id)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(AuthService, "_lock_user", _barrier2_lock_user)
+
+        async def _refresh_tok(tok: str) -> tuple[int, str | None]:
+            async with AsyncClient(transport=transport, base_url="http://testserver") as c:
+                res = await c.post(
+                    "/api/v1/auth/desktop/refresh",
+                    headers=DESKTOP_HEADERS,
+                    json={"refresh_token": tok},
+                )
+                body = res.json()
+                return res.status_code, body["error"]["code"] if "error" in body else None
+
+        race_outcomes = sorted(
+            await asyncio.gather(_refresh_tok(tok_1), _refresh_tok(tok_0)),
+            key=lambda item: item[0],
+        )
+
+    assert race_outcomes in (
+        [(200, None), (401, "TOKEN_REUSE_DETECTED")],
+        [(401, "TOKEN_REUSE_DETECTED"), (401, "TOKEN_REUSE_DETECTED")],
+    )
+    async with pg_harness.factory() as check_db:
+        orig2 = await check_db.scalar(sa.select(UserSession).where(UserSession.id == sess2_id))
+        assert orig2 is not None
+        surviving2 = (
+            await check_db.scalars(
+                sa.select(UserSession).where(
+                    UserSession.family_id == orig2.family_id,
+                    UserSession.revoked_at.is_(None),
+                )
+            )
+        ).all()
+        assert surviving2 == []
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_pg_deterministic_concurrent_oauth_linking_and_unlinking(
+    pg_harness: _PgConcurrencyHarness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = ASGITransport(app=pg_harness.app)  # type: ignore[arg-type]
+
+    class _BarrierFakeGoogle:
+        def __init__(self, email: str, subs: list[str]) -> None:
+            self._email = email
+            self._subs = subs
+            self._idx = 0
+            self._barrier = asyncio.Barrier(len(subs))
+
+        def build_authorization_url(
+            self, *, state: str, code_challenge: str, nonce: str, **_kw: object
+        ) -> str:
+            return f"https://accounts.google.com/o/oauth2/v2/auth?state={state}&nonce={nonce}"
+
+        async def exchange_code_and_verify(
+            self, *, expected_nonce: str, **_kw: object
+        ) -> GoogleUserInfo:
+            # Wait so BOTH requests pass unlocked existing_identity lookup before locking/inserting
+            idx = self._idx
+            self._idx += 1
+            sub = self._subs[min(idx, len(self._subs) - 1)]
+            await asyncio.wait_for(self._barrier.wait(), timeout=5.0)
+            return GoogleUserInfo(
+                sub=sub,
+                email=self._email,
+                email_verified=True,
+                name="Barrier OAuth",
+                nonce=expected_nonce,
+            )
+
+    # 1) Branch 1: Concurrent authenticated explicit OAuth linking by two users for the SAME
+    # Google subject -> synchronized before flush, PG uq_oauth_provider_user raises IntegrityError
+    # on loser -> Branch 1 maps it cleanly to 409 OAUTH_CONCURRENT_CONFLICT.
+    email_b1a = f"pg-det-link-b1a-{uuid.uuid4().hex[:8]}@example.com"
+    email_b1b = f"pg-det-link-b1b-{uuid.uuid4().hex[:8]}@example.com"
+    pg_harness.created_emails.extend([email_b1a, email_b1b])
+    shared_b1_sub = f"sub-b1-shared-{uuid.uuid4().hex[:8]}"
+    pg_harness.app.state.google_oauth_client = _BarrierFakeGoogle(  # type: ignore[attr-defined]
+        email_b1a, [shared_b1_sub, shared_b1_sub]
+    )
+
+    async with AsyncClient(transport=transport, base_url="http://testserver") as c:
+        reg_a = await c.post(
+            "/api/v1/auth/register",
+            json={"email": email_b1a, "password": "StrongPassword1"},
+        )
+        reg_b = await c.post(
+            "/api/v1/auth/register",
+            json={"email": email_b1b, "password": "StrongPassword1"},
+        )
+        assert reg_a.status_code == 201 and reg_b.status_code == 201
+        tok_a = reg_a.json()["access_token"]
+        tok_b = reg_b.json()["access_token"]
+        uid_a = uuid.UUID(reg_a.json()["user"]["id"])
+
+    async def _start_and_cb(bearer: str | None = None) -> tuple[int, str | None]:
+        hdrs = {"Authorization": f"Bearer {bearer}"} if bearer else {}
+        async with AsyncClient(transport=transport, base_url="http://testserver") as c:
+            s = await c.get("/api/v1/auth/oauth/google/start", headers=hdrs)
+            assert s.status_code == 200
+            cb = await c.get(
+                "/api/v1/auth/oauth/google/callback",
+                params={"code": "c", "state": s.json()["state"]},
+            )
+            body = cb.json()
+            return cb.status_code, body["error"]["code"] if "error" in body else None
+
+    issue_barrier = asyncio.Barrier(2)
+    orig_issue = AuthService._issue_session_and_tokens
+
+    async def _barrier_before_flush(self: AuthService, **kwargs: object):  # type: ignore[no-untyped-def]
+        await asyncio.wait_for(issue_barrier.wait(), timeout=5.0)
+        return await orig_issue(self, **kwargs)  # type: ignore[arg-type]
+
+    with monkeypatch.context() as mp:
+        mp.setattr(AuthService, "_issue_session_and_tokens", _barrier_before_flush)
+        b1_res = sorted(
+            await asyncio.gather(_start_and_cb(tok_a), _start_and_cb(tok_b)),
+            key=lambda item: item[0],
+        )
+    assert b1_res[0] == (200, None)
+    assert b1_res[1] == (409, "OAUTH_CONCURRENT_CONFLICT")
+    async with pg_harness.factory() as check_db:
+        b1_identities = (
+            await check_db.scalars(
+                sa.select(OAuthIdentity).where(
+                    OAuthIdentity.provider == "google",
+                    OAuthIdentity.provider_user_id == shared_b1_sub,
+                )
+            )
+        ).all()
+        assert len(b1_identities) == 1
+
+    # 2) Branch 3: Concurrent unauthenticated auto-link to verified local account
+    email_b3 = f"pg-det-link-b3-{uuid.uuid4().hex[:8]}@example.com"
+    pg_harness.created_emails.append(email_b3)
+    b3_sub = f"sub-b3-{uuid.uuid4().hex[:8]}"
+    pg_harness.app.state.google_oauth_client = _BarrierFakeGoogle(email_b3, [b3_sub, b3_sub])  # type: ignore[attr-defined]
+    async with AsyncClient(transport=transport, base_url="http://testserver") as c:
+        reg3 = await c.post(
+            "/api/v1/auth/register",
+            json={"email": email_b3, "password": "StrongPassword1"},
+        )
+        assert reg3.status_code == 201
+        b3_uid = uuid.UUID(reg3.json()["user"]["id"])
+        b3_tok = reg3.json()["access_token"]
+        verify_match = re.search(
+            r"token:\s*([A-Za-z0-9_-]+)", pg_harness.outbox.outbox[-1].text_body
+        )
+        assert verify_match is not None
+        assert (
+            await c.post("/api/v1/auth/verify-email", json={"token": verify_match.group(1)})
+        ).status_code == 200
+
+    b3_res = sorted(await asyncio.gather(_start_and_cb(), _start_and_cb()), key=lambda x: x[0])
+    assert b3_res[0] == (200, None)
+    assert b3_res[1] == (409, "OAUTH_CONCURRENT_CONFLICT")
+    async with pg_harness.factory() as check_db:
+        b3_identities = (
+            await check_db.scalars(
+                sa.select(OAuthIdentity).where(OAuthIdentity.user_id == b3_uid)
+            )
+        ).all()
+        assert len(b3_identities) == 1
+
+    # 3) Concurrent OAuth unlink with password set -> [200, 404], 0 identities left
+    unlink_barrier = asyncio.Barrier(2)
+    orig_lock = AuthService._lock_user
+
+    async def _unlink_barrier_lock(self: AuthService, uid: uuid.UUID) -> User | None:
+        await asyncio.wait_for(unlink_barrier.wait(), timeout=5.0)
+        return await orig_lock(self, uid)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(AuthService, "_lock_user", _unlink_barrier_lock)
+
+        # b3_uid has password + 1 auto-linked google identity
+        async def _do_unlink() -> int:
+            async with AsyncClient(transport=transport, base_url="http://testserver") as c:
+                res = await c.delete(
+                    "/api/v1/auth/oauth/identities/google",
+                    headers={"Authorization": f"Bearer {b3_tok}"},
+                )
+                return res.status_code
+
+        unlink_statuses = sorted(await asyncio.gather(_do_unlink(), _do_unlink()))
+    assert unlink_statuses == [200, 404]
+
+    async with pg_harness.factory() as check_db:
+        remaining = (
+            await check_db.scalars(
+                sa.select(OAuthIdentity).where(OAuthIdentity.user_id == b3_uid)
+            )
+        ).all()
+        assert remaining == []
+    _ = uid_a
+
+    # 4) Concurrent unlink of 2 different providers on passwordless user preserves last auth
+    email_pwless = f"pg-det-pwless-{uuid.uuid4().hex[:8]}@example.com"
+    pg_harness.created_emails.append(email_pwless)
+    pg_harness.app.state.google_oauth_client = _ConcurrentFakeGoogleOAuth(email_pwless)  # type: ignore[attr-defined]
+    async with AsyncClient(transport=transport, base_url="http://testserver") as c:
+        s = await c.get("/api/v1/auth/oauth/google/start")
+        cb = await c.get(
+            "/api/v1/auth/oauth/google/callback",
+            params={"code": "c", "state": s.json()["state"]},
+        )
+        assert cb.status_code == 200
+        pwless_tok = cb.json()["access_token"]
+        pwless_uid = uuid.UUID(cb.json()["user"]["id"])
+
+    async with pg_harness.factory() as seed_db:
+        seed_db.add(
+            OAuthIdentity(
+                user_id=pwless_uid,
+                provider="github",
+                provider_user_id=f"gh-{uuid.uuid4().hex[:8]}",
+                email=email_pwless,
+                email_verified=True,
+                profile_json={},
+            )
+        )
+        await seed_db.commit()
+
+    pwless_barrier = asyncio.Barrier(2)
+
+    async def _pwless_barrier_lock(self: AuthService, uid: uuid.UUID) -> User | None:
+        await asyncio.wait_for(pwless_barrier.wait(), timeout=5.0)
+        return await orig_lock(self, uid)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(AuthService, "_lock_user", _pwless_barrier_lock)
+
+        async def _unlink_provider(provider: str) -> tuple[int, str | None]:
+            async with AsyncClient(transport=transport, base_url="http://testserver") as c:
+                res = await c.delete(
+                    f"/api/v1/auth/oauth/identities/{provider}",
+                    headers={"Authorization": f"Bearer {pwless_tok}"},
+                )
+                body = res.json()
+                return res.status_code, body["error"]["code"] if "error" in body else None
+
+        pwless_res = sorted(
+            await asyncio.gather(_unlink_provider("google"), _unlink_provider("github")),
+            key=lambda x: x[0],
+        )
+    assert pwless_res[0] == (200, None)
+    assert pwless_res[1] == (409, "CANNOT_UNLINK_LAST_AUTH_METHOD")
+
+    async with pg_harness.factory() as check_db:
+        surviving = (
+            await check_db.scalars(
+                sa.select(OAuthIdentity).where(OAuthIdentity.user_id == pwless_uid)
+            )
+        ).all()
+        assert len(surviving) == 1

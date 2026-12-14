@@ -2,12 +2,16 @@
 
 import threading
 import time
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
+from google.auth import exceptions as google_auth_exceptions
+from requests import exceptions as requests_exceptions
 
-from atlas.auth.oauth_google import GoogleOAuthClient
+from atlas.auth.oauth_google import GoogleOAuthClient, _BoundedGoogleRequest
 from atlas.core.config import Settings
 from atlas.core.errors import AuthenticationError, ServiceUnavailableError
 
@@ -176,3 +180,62 @@ async def test_google_id_token_verification_runs_off_event_loop() -> None:
         assert info.sub == "sub-offloop"
         assert len(verifier_tids) == 1
         assert verifier_tids[0] != main_tid
+
+
+@pytest.mark.asyncio
+async def test_google_oauth_bounded_socket_timeout_transport_error_and_strict_verified() -> None:
+    # 1) _BoundedGoogleRequest clamps missing or oversized timeouts to <= 10.0s
+    recorded_timeouts: list[float | None] = []
+
+    def fake_session_request(method: str, url: str, **kwargs: object) -> SimpleNamespace:
+        recorded_timeouts.append(kwargs.get("timeout"))  # type: ignore[arg-type]
+        return SimpleNamespace(status_code=200, headers={}, content=b"{}")
+
+    mock_session = MagicMock()
+    mock_session.request.side_effect = fake_session_request
+    bounded_req = _BoundedGoogleRequest(session=mock_session)
+    bounded_req("https://www.googleapis.com/oauth2/v3/certs")
+    bounded_req("https://www.googleapis.com/oauth2/v3/certs", timeout=120.0)
+    bounded_req("https://www.googleapis.com/oauth2/v3/certs", timeout=3.5)
+    assert recorded_timeouts == [10.0, 10.0, 3.5]
+
+    # 2) TransportError / RequestException maps to 503 OAUTH_PROVIDER_UNREACHABLE
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={"id_token": "tok"}))
+    ) as client:
+        for raised in (
+            google_auth_exceptions.TransportError("network reset"),
+            requests_exceptions.ReadTimeout("certs socket timed out"),
+        ):
+
+            def raise_transport(
+                _tok: str, _req: object, _aud: str, err: Exception = raised
+            ) -> dict[str, object]:
+                raise err
+
+            oauth = GoogleOAuthClient(
+                _oauth_settings(), http_client=client, id_token_verifier=raise_transport
+            )
+            with pytest.raises(ServiceUnavailableError) as exc_info:
+                await oauth.exchange_code_and_verify(
+                    code="c", code_verifier="v", expected_nonce="n"
+                )
+            assert exc_info.value.code == "OAUTH_PROVIDER_UNREACHABLE"
+
+        # 3) Non-boolean email_verified ("false" string, 1 int) is never coerced to True
+        for raw_verified in ("false", "true", 1, None):
+            non_bool_oauth = GoogleOAuthClient(
+                _oauth_settings(),
+                http_client=client,
+                id_token_verifier=lambda _tok, _req, _aud, rv=raw_verified: {
+                    "iss": "https://accounts.google.com",
+                    "sub": "sub-strict",
+                    "email": "strict@example.com",
+                    "email_verified": rv,
+                    "nonce": "n",
+                },
+            )
+            info = await non_bool_oauth.exchange_code_and_verify(
+                code="c", code_verifier="v", expected_nonce="n"
+            )
+            assert info.email_verified is False

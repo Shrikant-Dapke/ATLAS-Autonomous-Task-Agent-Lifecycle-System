@@ -8,9 +8,11 @@ from urllib.parse import urlencode
 
 import httpx
 import requests
+from google.auth import exceptions as google_auth_exceptions
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
 from pydantic import BaseModel, EmailStr
+from requests import exceptions as requests_exceptions
 
 from atlas.core.config import Settings
 from atlas.core.errors import AuthenticationError, ServiceUnavailableError
@@ -49,6 +51,35 @@ class GoogleOAuthClientProtocol(Protocol):
         redirect_uri: str | None = None,
     ) -> GoogleUserInfo:
         ...
+
+
+class _BoundedGoogleRequest(google_requests.Request):
+    """google.auth HTTP Request adapter that enforces a hard ceiling on socket timeout."""
+
+    MAX_TIMEOUT_SECONDS = 10.0
+
+    def __call__(
+        self,
+        url: str,
+        method: str = "GET",
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: float | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        bounded_timeout = (
+            self.MAX_TIMEOUT_SECONDS
+            if timeout is None
+            else min(float(timeout), self.MAX_TIMEOUT_SECONDS)
+        )
+        return super().__call__(
+            url,
+            method=method,
+            body=body,
+            headers=headers,
+            timeout=bounded_timeout,
+            **kwargs,
+        )
 
 
 class GoogleOAuthClient:
@@ -100,7 +131,7 @@ class GoogleOAuthClient:
     def _verify_sync_id_token(self, raw_id_token: str) -> dict[str, Any]:
         session = requests.Session()
         try:
-            transport_request = google_requests.Request(session=session)
+            transport_request = _BoundedGoogleRequest(session=session)
             return self._id_token_verifier(
                 raw_id_token,
                 transport_request,
@@ -176,6 +207,11 @@ class GoogleOAuthClient:
                 message="Google ID token verification timed out",
                 code="OAUTH_VERIFICATION_TIMEOUT",
             ) from exc
+        except (google_auth_exceptions.TransportError, requests_exceptions.RequestException) as exc:
+            raise ServiceUnavailableError(
+                message="Unable to reach Google ID token verification certificates",
+                code="OAUTH_PROVIDER_UNREACHABLE",
+            ) from exc
         except Exception as exc:
             raise AuthenticationError(
                 message="Invalid Google ID token",
@@ -207,7 +243,7 @@ class GoogleOAuthClient:
             return GoogleUserInfo(
                 sub=sub,
                 email=email,
-                email_verified=bool(claims.get("email_verified", False)),
+                email_verified=claims.get("email_verified") is True,
                 name=claims.get("name"),
                 picture=claims.get("picture"),
                 nonce=token_nonce,

@@ -373,3 +373,24 @@ async def test_brute_force_lockout_and_rate_limiting(
             json={"current_password": "WrongPass99!", "new_password": "NewStrongPass99!"},
         )
         assert chg_limited.status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_logout_all_clears_oauth_state_cookie(app_client: AsyncClient) -> None:
+    reg = await app_client.post(
+        "/api/v1/auth/register",
+        json={"email": "clear-oauth@example.com", "password": "StrongPassword1"},
+    )
+    assert reg.status_code == 201
+    access = reg.json()["access_token"]
+    app_client.cookies.set("atlas_oauth_state", "stale-binding-value")
+
+    res = await app_client.post(
+        "/api/v1/auth/logout-all",
+        headers={"Authorization": f"Bearer {access}"},
+    )
+    assert res.status_code == 200
+    assert any(
+        "atlas_oauth_state=" in hdr and "max-age=0" in hdr.lower()
+        for hdr in res.headers.get_list("set-cookie")
+    )
