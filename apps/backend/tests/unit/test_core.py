@@ -62,3 +62,55 @@ async def test_standard_error_envelope_and_request_id() -> None:
         nf_body = not_found.json()
         assert nf_body["error"]["code"] == "NOT_FOUND"
         assert nf_body["error"]["request_id"] == not_found.headers["X-Request-ID"]
+
+
+@pytest.mark.asyncio
+async def test_cors_explicit_allowlist_and_redis_socket_timeouts() -> None:
+    from atlas.core.config import Settings
+    from atlas.db.redis import close_redis, init_redis
+    from atlas.main import create_app
+
+    cfg = Settings(
+        app_env="test",
+        rate_limit_enabled=False,
+        cors_origins=["http://localhost:3000"],
+    )
+    app = create_app(cfg)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # Allowed header succeeds preflight
+        ok_preflight = await client.options(
+            "/api/v1/auth/login",
+            headers={
+                "Origin": "http://localhost:3000",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "Authorization, Content-Type, X-CSRF-Token",
+            },
+        )
+        assert ok_preflight.status_code == 200
+        allowed = {
+            h.strip().lower()
+            for h in ok_preflight.headers.get("access-control-allow-headers", "").split(",")
+            if h.strip()
+        }
+        assert {"authorization", "content-type", "x-csrf-token", "x-request-id"}.issubset(allowed)
+        assert "x-atlas-desktop-client" not in allowed
+        assert "*" not in allowed
+
+        # Disallowed desktop transport header is rejected on browser preflight
+        blocked_preflight = await client.options(
+            "/api/v1/auth/login",
+            headers={
+                "Origin": "http://localhost:3000",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "X-ATLAS-Desktop-Client",
+            },
+        )
+        assert blocked_preflight.status_code == 400
+
+    redis_client = init_redis("redis://localhost:6379/15")
+    try:
+        pool_kwargs = redis_client.connection_pool.connection_kwargs
+        assert pool_kwargs.get("socket_connect_timeout") == 2.0
+        assert pool_kwargs.get("socket_timeout") == 2.0
+    finally:
+        await close_redis()

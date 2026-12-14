@@ -55,6 +55,7 @@ def test_production_settings_rejects_default_or_insecure_values() -> None:
         jwt_secret_key="prod-unique-random-secret-key-at-least-32-bytes-long",
         rate_limit_hmac_key="prod-unique-hmac-key-at-least-16-chars",
         cookie_secure=True,
+        frontend_url="https://atlas.example.com",
         cors_origins=["https://atlas.example.com"],
         email_provider="resend",
         resend_api_key="re_live_123",
@@ -139,10 +140,68 @@ def test_settings_hardening_rejects_weak_secrets_bad_cors_and_invalid_proxy_cidr
     with pytest.raises(ValidationError):
         Settings(app_env="test", trusted_proxy_ips=["999.999.1.1/32"])
 
-    # COOKIE_DOMAIN unset/blank normalizes to None; rejects URL/port
+    # COOKIE_DOMAIN unset/blank normalizes to None; rejects URL/port/localhost/IP; accepts domain
     assert Settings(app_env="test", COOKIE_DOMAIN="").cookie_domain is None
+    assert Settings(app_env="test", COOKIE_DOMAIN=".atlas.example.com").cookie_domain == (
+        ".atlas.example.com"
+    )
+    assert Settings(app_env="test", COOKIE_DOMAIN="atlas.example.com").cookie_domain == (
+        "atlas.example.com"
+    )
+    for invalid_domain in (
+        "https://atlas.example.com",
+        "atlas.example.com:8000",
+        "localhost",
+        "127.0.0.1",
+        "atlas.example.com; Path=/",
+    ):
+        with pytest.raises(ValidationError):
+            Settings(app_env="test", COOKIE_DOMAIN=invalid_domain)
+
+    # Staging/production rejects fail_closed=False, http URLs, and padded dev secret
     with pytest.raises(ValidationError):
-        Settings(app_env="test", COOKIE_DOMAIN="https://atlas.example.com")
+        Settings(
+            app_env="production",
+            jwt_secret_key=f"  {Settings().jwt_secret_key}  ",
+            rate_limit_hmac_key=strong_hmac,
+            cookie_secure=True,
+            frontend_url="https://atlas.example.com",
+            cors_origins=["https://atlas.example.com"],
+        )
+
+    with pytest.raises(ValidationError):
+        Settings(
+            app_env="production",
+            jwt_secret_key=strong_jwt,
+            rate_limit_hmac_key=strong_hmac,
+            cookie_secure=True,
+            rate_limit_fail_closed=False,
+            frontend_url="https://atlas.example.com",
+            cors_origins=["https://atlas.example.com"],
+        )
+
+    with pytest.raises(ValidationError):
+        Settings(
+            app_env="production",
+            jwt_secret_key=strong_jwt,
+            rate_limit_hmac_key=strong_hmac,
+            cookie_secure=True,
+            frontend_url="http://atlas.example.com",
+            cors_origins=["https://atlas.example.com"],
+        )
+
+    with pytest.raises(ValidationError):
+        Settings(
+            app_env="production",
+            jwt_secret_key=strong_jwt,
+            rate_limit_hmac_key=strong_hmac,
+            cookie_secure=True,
+            frontend_url="https://atlas.example.com",
+            cors_origins=["https://atlas.example.com"],
+            google_client_id="cid",
+            google_client_secret="csec",
+            google_redirect_uri="http://atlas.example.com/auth/callback/google",
+        )
 
     # Fallback HMAC key is domain-separated and distinct from raw JWT secret
     fallback_cfg = Settings(app_env="test", jwt_secret_key=strong_jwt, rate_limit_hmac_key="")
@@ -178,3 +237,34 @@ def test_extract_request_metadata_respects_trusted_proxy_allowlist() -> None:
     )
     meta_malformed = extract_request_metadata(malformed_request, settings=trusted_cfg)
     assert meta_malformed.ip_address == "10.1.2.4"
+
+
+def test_extract_request_metadata_multi_xff_and_ipv4_mapped_ipv6() -> None:
+    from starlette.datastructures import Headers
+
+    trusted_cfg = Settings(
+        app_env="test", trusted_proxy_ips=["127.0.0.1/32", "10.0.0.0/8"]
+    )
+    # Multiple XFF header lines + IPv4-mapped IPv6 peer and hop
+    multi_header_req = SimpleNamespace(
+        client=SimpleNamespace(host="::ffff:127.0.0.1"),
+        headers=Headers(
+            raw=[
+                (b"x-forwarded-for", b"1.2.3.4, 198.51.100.44"),
+                (b"x-forwarded-for", b"::ffff:10.0.0.5"),
+                (b"user-agent", b"MultiHeaderAgent/1.0"),
+            ]
+        ),
+        app=SimpleNamespace(state=SimpleNamespace()),
+    )
+    meta = extract_request_metadata(multi_header_req, settings=trusted_cfg)
+    assert meta.ip_address == "198.51.100.44"
+
+    # Untrusted IPv4-mapped IPv6 peer normalizes to canonical IPv4 string
+    untrusted_v6_mapped = SimpleNamespace(
+        client=SimpleNamespace(host="::ffff:203.0.113.77"),
+        headers=Headers(raw=[(b"x-forwarded-for", b"198.51.100.1")]),
+        app=SimpleNamespace(state=SimpleNamespace()),
+    )
+    meta_untrusted = extract_request_metadata(untrusted_v6_mapped, settings=trusted_cfg)
+    assert meta_untrusted.ip_address == "203.0.113.77"

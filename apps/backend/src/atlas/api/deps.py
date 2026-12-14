@@ -84,23 +84,33 @@ def get_auth_service(
     )
 
 
+def _normalize_ip_address(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """Unwrap IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1 -> 127.0.0.1)."""
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    return address
+
+
 def _is_ip_in_networks(
     address: ipaddress.IPv4Address | ipaddress.IPv6Address,
     networks: Sequence[ipaddress.IPv4Network | ipaddress.IPv6Network],
 ) -> bool:
-    return any(address in net for net in networks)
+    normalized = _normalize_ip_address(address)
+    return any(address in net or normalized in net for net in networks)
 
 
 def resolve_client_ip(
     peer_ip: str | None,
-    x_forwarded_for: str | None,
+    x_forwarded_for: str | Sequence[str] | None,
     trusted_proxy_networks: Sequence[ipaddress.IPv4Network | ipaddress.IPv6Network],
 ) -> str | None:
     """Resolve client IP trusting the socket peer first and walking XFF right-to-left."""
     if not peer_ip:
         return None
     try:
-        peer_addr = ipaddress.ip_address(peer_ip.strip())
+        peer_addr = _normalize_ip_address(ipaddress.ip_address(peer_ip.strip()))
     except ValueError:
         return peer_ip
 
@@ -111,15 +121,20 @@ def resolve_client_ip(
     if not x_forwarded_for:
         return str(peer_addr)
 
-    # Walk right-to-left: nearest proxy appended the previous hop's IP, whereas leftmost
-    # entries can be freely forged by untrusted clients.
+    header_lines = [x_forwarded_for] if isinstance(x_forwarded_for, str) else list(x_forwarded_for)
+    raw_hops = [item for line in header_lines for item in line.split(",")]
+    if not raw_hops:
+        return str(peer_addr)
+
+    # Walk right-to-left across folded header lines: nearest proxy appended the previous
+    # hop's IP, whereas leftmost entries can be freely forged by untrusted clients.
     last_valid_ip = str(peer_addr)
-    for raw_hop in reversed(x_forwarded_for.split(",")):
+    for raw_hop in reversed(raw_hops):
         hop = raw_hop.strip()
         if not hop:
             continue
         try:
-            hop_addr = ipaddress.ip_address(hop)
+            hop_addr = _normalize_ip_address(ipaddress.ip_address(hop))
         except ValueError:
             return last_valid_ip
         last_valid_ip = str(hop_addr)
@@ -136,9 +151,14 @@ def extract_request_metadata(
 ) -> RequestMetadata:
     peer_ip = request.client.host if request.client else None
     cfg = settings or get_app_settings(request)
+    if hasattr(request.headers, "getlist"):
+        xff_values: list[str] = request.headers.getlist("X-Forwarded-For")
+    else:
+        single_xff = request.headers.get("X-Forwarded-For")
+        xff_values = [single_xff] if single_xff is not None else []
     ip_address = resolve_client_ip(
         peer_ip=peer_ip,
-        x_forwarded_for=request.headers.get("X-Forwarded-For"),
+        x_forwarded_for=xff_values or None,
         trusted_proxy_networks=cfg.get_trusted_proxy_networks(),
     )
 
@@ -196,3 +216,13 @@ async def get_optional_user_id(
         return None
     ctx = await _resolve_auth_context(credentials.credentials, db, settings)
     return ctx.user.id
+
+
+async def get_optional_auth_context(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+    db: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
+) -> AuthContext | None:
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        return None
+    return await _resolve_auth_context(credentials.credentials, db, settings)

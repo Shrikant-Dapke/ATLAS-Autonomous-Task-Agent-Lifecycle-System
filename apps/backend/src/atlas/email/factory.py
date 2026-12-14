@@ -12,5 +12,6 @@ def create_email_provider(settings: Settings) -> EmailProvider:
         return ResendEmailProvider(
             api_key=settings.resend_api_key,
             from_address=settings.email_from,
+            hmac_key=settings.get_effective_rate_limit_hmac_key(),
         )
     return InMemoryEmailProvider()

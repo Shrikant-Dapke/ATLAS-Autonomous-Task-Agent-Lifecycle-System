@@ -2,6 +2,7 @@
 
 import hashlib
 import ipaddress
+import re
 from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlparse
@@ -10,6 +11,9 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_DEV_JWT_SECRET = "dev-only-insecure-secret-change-in-production-min-32-bytes"
+_COOKIE_DOMAIN_RE = re.compile(
+    r"^\.?([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$"
+)
 
 
 class Settings(BaseSettings):
@@ -101,9 +105,10 @@ class Settings(BaseSettings):
         stripped = value.strip()
         if not stripped:
             return None
-        if any(ch in stripped for ch in ("/", ":", " ", "\r", "\n", "\0")) or "://" in stripped:
+        if len(stripped) > 253 or not _COOKIE_DOMAIN_RE.match(stripped):
             raise ValueError(
-                "COOKIE_DOMAIN must be a hostname/domain without scheme, port, or path."
+                "COOKIE_DOMAIN must be a valid domain name (e.g. 'atlas.example.com' or "
+                "'.atlas.example.com') without scheme, port, or path."
             )
         return stripped
 
@@ -168,7 +173,7 @@ class Settings(BaseSettings):
             secret_stripped = self.jwt_secret_key.strip()
             secret_lower = secret_stripped.lower()
             if (
-                self.jwt_secret_key == DEFAULT_DEV_JWT_SECRET
+                secret_stripped == DEFAULT_DEV_JWT_SECRET
                 or "change-this" in secret_lower
                 or len(secret_stripped) < 32
                 or len(set(secret_stripped)) < 10
@@ -181,6 +186,8 @@ class Settings(BaseSettings):
                 raise ValueError("APP_DEBUG must be false in staging/production.")
             if not self.rate_limit_enabled:
                 raise ValueError("RATE_LIMIT_ENABLED must be true in staging/production.")
+            if self.rate_limit_fail_closed is False:
+                raise ValueError("RATE_LIMIT_FAIL_CLOSED cannot be false in staging/production.")
             if not self.cookie_secure:
                 raise ValueError("COOKIE_SECURE must be true in staging/production.")
             for origin in self.cors_origins:
@@ -188,6 +195,16 @@ class Settings(BaseSettings):
                 if parsed.scheme != "https" or not parsed.netloc:
                     raise ValueError(
                         f"CORS_ORIGINS entries must use https:// in staging/production: {origin!r}"
+                    )
+            parsed_frontend = urlparse(self.frontend_url.strip())
+            if parsed_frontend.scheme != "https" or not parsed_frontend.netloc:
+                raise ValueError("FRONTEND_URL must use https:// in staging/production.")
+            if self.google_client_id.strip():
+                parsed_redirect = urlparse(self.google_redirect_uri.strip())
+                if parsed_redirect.scheme != "https" or not parsed_redirect.netloc:
+                    raise ValueError(
+                        "GOOGLE_REDIRECT_URI must use https:// when Google OAuth is enabled "
+                        "in staging/production."
                     )
             if self.email_provider == "resend" and not self.resend_api_key.strip():
                 raise ValueError(

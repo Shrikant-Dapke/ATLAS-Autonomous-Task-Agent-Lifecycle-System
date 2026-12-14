@@ -11,7 +11,12 @@ def init_redis(redis_url: str | None = None) -> Redis:
     """Initialize global async Redis client."""
     global _redis_client
     url = redis_url or get_settings().redis_url
-    _redis_client = Redis.from_url(url, decode_responses=True)
+    _redis_client = Redis.from_url(
+        url,
+        decode_responses=True,
+        socket_connect_timeout=2.0,
+        socket_timeout=2.0,
+    )
     return _redis_client
 
 

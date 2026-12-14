@@ -4,15 +4,18 @@ import hashlib
 
 import httpx
 
+from atlas.auth.security import hmac_identifier
 from atlas.core.logging import get_logger
 from atlas.email.base import EmailDeliveryError, EmailMessage, EmailProvider, EmailSendResult
 
 logger = get_logger(__name__)
 
 
-def _recipient_digest(email: str) -> str:
-    normalized = email.strip().lower().encode("utf-8")
-    return hashlib.sha256(normalized).hexdigest()[:16]
+def _recipient_digest(email: str, hmac_key: str | None = None) -> str:
+    normalized = email.strip().lower()
+    if hmac_key:
+        return hmac_identifier(normalized, hmac_key)
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
 
 
 class ResendEmailProvider(EmailProvider):
@@ -26,12 +29,14 @@ class ResendEmailProvider(EmailProvider):
         api_key: str,
         from_address: str,
         client: httpx.AsyncClient | None = None,
+        hmac_key: str | None = None,
     ) -> None:
         if not api_key:
             raise ValueError("RESEND_API_KEY must be configured for ResendEmailProvider")
         self._api_key = api_key
         self._from_address = from_address
         self._client = client
+        self._hmac_key = hmac_key
 
     async def send_email(self, message: EmailMessage) -> EmailSendResult:
         payload: dict[str, object] = {
@@ -65,7 +70,6 @@ class ResendEmailProvider(EmailProvider):
                 "resend_delivery_rejected",
                 status_code=response.status_code,
                 retryable=retryable,
-                response_text=response.text[:300],
             )
             raise EmailDeliveryError(
                 f"Resend API returned HTTP {response.status_code}",
@@ -90,7 +94,7 @@ class ResendEmailProvider(EmailProvider):
         logger.info(
             "resend_email_sent",
             message_id=message_id,
-            recipient_hash=_recipient_digest(str(message.to)),
+            recipient_hash=_recipient_digest(str(message.to), self._hmac_key),
         )
         return EmailSendResult(provider=self.provider_name, message_id=message_id, accepted=True)
 
