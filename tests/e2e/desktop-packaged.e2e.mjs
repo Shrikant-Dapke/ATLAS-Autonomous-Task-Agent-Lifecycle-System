@@ -169,19 +169,25 @@ async function main() {
     await page.getByRole("button", { name: "Rotate Token" }).click();
     await page.getByText("Desktop session token rotated.").waitFor({ timeout: 15_000 });
 
-    // Security Probe 1: encoded traversal blocked by pre/post-normalization IPC validation
+    // Security Probe 1: encoded & control-char traversal blocked by pre/post-normalization IPC validation
     const traversalRejected = await page.evaluate(async () => {
-      try {
-        await window.atlasDesktop.apiRequest({
-          method: "GET",
-          path: "/auth/%2e%2e/%2e%2e/admin",
-        });
-        return false;
-      } catch {
-        return true;
+      for (const badPath of [
+        "/auth/%2e%2e/%2e%2e/admin",
+        "/auth/desktop/login\t/../../admin",
+      ]) {
+        try {
+          await window.atlasDesktop.apiRequest({
+            method: "GET",
+            path: badPath,
+          });
+          return false;
+        } catch {
+          // Expected rejection
+        }
       }
+      return true;
     });
-    assert.equal(traversalRejected, true, "IPC encoded path traversal must reject");
+    assert.equal(traversalRejected, true, "IPC encoded and control-char path traversal must reject");
 
     // Security Probe 2: renderer spoofing transport header rejected
     const spoofRejected = await page.evaluate(async () => {
@@ -218,6 +224,7 @@ async function main() {
 
     // Sign Out (/auth/desktop/logout)
     await page.getByRole("button", { name: "Sign Out" }).click();
+    await page.getByText("Signed out.").waitFor({ timeout: 10_000 });
     await page.getByRole("button", { name: "Sign In" }).waitFor({ timeout: 10_000 });
 
     // Security Probe 5: window.open and navigation outside packaged renderer are denied

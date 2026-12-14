@@ -274,12 +274,31 @@ async function runModeSuite(browser, mode, webPort, apiPort, createdEmails) {
 
     // Sign Out clears session and cookies
     await page.getByRole("button", { name: "Sign Out", exact: true }).click();
+    await page.getByText("Signed out.").waitFor({ timeout: 15_000 });
     await page.getByRole("button", { name: "Sign In", exact: true }).first().waitFor({ timeout: 15_000 });
     const cookiesAfterLogout = await context.cookies();
     assert.equal(
       cookiesAfterLogout.some((c) => c.name === "atlas_refresh_token" && c.value !== ""),
       false,
     );
+    assert.equal(
+      cookiesAfterLogout.some((c) => c.name === "atlas_oauth_state" && c.value !== ""),
+      false,
+    );
+
+    // Malformed HTTP 503 /ready response must degrade safely without uncaught React crash
+    await page.route("**/api/v1/ready", async (route) => {
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ detail: "Service Unavailable" }),
+      });
+    });
+    await page.getByRole("button", { name: "Refresh Status" }).click();
+    await page.getByText("Unavailable").waitFor({ timeout: 10_000 });
+    await page.unroute("**/api/v1/ready");
+    await page.getByRole("button", { name: "Refresh Status" }).click();
+    await page.getByText("READY").waitFor({ timeout: 10_000 });
 
     assert.deepEqual(pageErrors, []);
     await context.close();
