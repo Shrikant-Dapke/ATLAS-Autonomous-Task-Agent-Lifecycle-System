@@ -118,7 +118,10 @@ class AuthService:
     async def _lock_user(self, user_id: uuid.UUID) -> User | None:
         """Acquire Level 1 User row lock (PostgreSQL FOR NO KEY UPDATE)."""
         return await self._db.scalar(
-            sa.select(User).where(User.id == user_id).with_for_update(key_share=True)
+            sa.select(User)
+            .where(User.id == user_id)
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
         )
 
     async def _acquire_family_lock(self, family_id: uuid.UUID) -> None:
@@ -292,7 +295,10 @@ class AuthService:
         now = datetime.now(UTC)
 
         user = await self._db.scalar(
-            sa.select(User).where(User.email == norm_email).with_for_update()
+            sa.select(User)
+            .where(User.email == norm_email)
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
         )
         if user is None:
             verify_password(password, None)
@@ -418,7 +424,10 @@ class AuthService:
         await self._acquire_family_lock(lookup_family_id)
 
         session_row = await self._db.scalar(
-            sa.select(UserSession).where(UserSession.id == lookup_id).with_for_update()
+            sa.select(UserSession)
+            .where(UserSession.id == lookup_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if session_row is None:
             raise AuthenticationError(
@@ -499,6 +508,7 @@ class AuthService:
             sa.select(UserSession)
             .where(UserSession.id == session_id, UserSession.user_id == user_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if session_row is not None and session_row.revoked_at is None:
             session_row.revoked_at = now
@@ -563,6 +573,7 @@ class AuthService:
             sa.select(UserSession)
             .where(UserSession.id == target_session_id, UserSession.user_id == user_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if session_row is None:
             raise NotFoundError(message="Session not found.", code="SESSION_NOT_FOUND")
@@ -608,6 +619,7 @@ class AuthService:
             sa.select(EmailVerificationToken)
             .where(EmailVerificationToken.id == lookup_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if token_row is None or token_row.used_at is not None:
             raise AuthenticationError(
@@ -746,6 +758,7 @@ class AuthService:
             sa.select(PasswordResetToken)
             .where(PasswordResetToken.id == lookup_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if reset_row is None or reset_row.used_at is not None:
             raise AuthenticationError(
@@ -807,6 +820,7 @@ class AuthService:
                 UserSession.user_id == locked_user.id,
             )
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if current_session is None or current_session.revoked_at is not None:
             raise AuthenticationError(
@@ -940,12 +954,14 @@ class AuthService:
         )
         norm_email = normalize_email(str(google_user.email))
 
-        existing_identity = await self._db.scalar(
-            sa.select(OAuthIdentity).where(
-                OAuthIdentity.provider == "google",
-                OAuthIdentity.provider_user_id == google_user.sub,
+        existing_identity_lookup = (
+            await self._db.execute(
+                sa.select(OAuthIdentity.id, OAuthIdentity.user_id).where(
+                    OAuthIdentity.provider == "google",
+                    OAuthIdentity.provider_user_id == google_user.sub,
+                )
             )
-        )
+        ).first()
 
         if link_user_id is not None:
             newly_linked = False
@@ -961,18 +977,27 @@ class AuthService:
                             UserSession.user_id == user.id,
                         )
                         .with_for_update()
+                        .execution_options(populate_existing=True)
                     )
                     if link_session is None or link_session.revoked_at is not None:
                         raise AuthenticationError(
                             message="Originating link session is no longer active.",
                             code="SESSION_REVOKED",
                         )
+                    link_expires_at = as_utc(link_session.expires_at)
+                    if link_expires_at is None or link_expires_at <= datetime.now(UTC):
+                        raise AuthenticationError(
+                            message="Originating link session has expired.",
+                            code="SESSION_EXPIRED",
+                        )
 
                 existing_identity = await self._db.scalar(
-                    sa.select(OAuthIdentity).where(
+                    sa.select(OAuthIdentity)
+                    .where(
                         OAuthIdentity.provider == "google",
                         OAuthIdentity.provider_user_id == google_user.sub,
                     )
+                    .execution_options(populate_existing=True)
                 )
                 if existing_identity is not None and existing_identity.user_id != user.id:
                     raise ConflictError(
@@ -1019,15 +1044,28 @@ class AuthService:
                 )
             return token_pair
 
-        if existing_identity is not None:
-            user = await self._db.scalar(
-                sa.select(User).where(User.id == existing_identity.user_id)
-            )
+        if existing_identity_lookup is not None:
+            existing_identity_id, existing_identity_user_id = existing_identity_lookup
+            # Global lock order: Level 1 User FOR NO KEY UPDATE -> Level 3 OAuthIdentity FOR UPDATE
+            user = await self._lock_user(existing_identity_user_id)
             if user is None or not user.is_active:
                 raise AuthorizationError(message="Account unavailable.", code="ACCOUNT_DISABLED")
-            existing_identity.email = norm_email
-            existing_identity.email_verified = google_user.email_verified
-            existing_identity.profile_json = google_user.model_dump(mode="json")
+
+            locked_identity = await self._db.scalar(
+                sa.select(OAuthIdentity)
+                .where(OAuthIdentity.id == existing_identity_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if locked_identity is None:
+                raise ConflictError(
+                    message="Concurrent OAuth sign-in conflict; please retry.",
+                    code="OAUTH_CONCURRENT_CONFLICT",
+                )
+
+            locked_identity.email = norm_email
+            locked_identity.email_verified = google_user.email_verified
+            locked_identity.profile_json = google_user.model_dump(mode="json")
 
             session_row, token_pair = await self._issue_session_and_tokens(
                 user=user, auth_method="google", meta=meta
@@ -1077,6 +1115,14 @@ class AuthService:
                 if locked_existing is None or not locked_existing.is_active:
                     raise AuthorizationError(
                         message="Account is disabled.", code="ACCOUNT_DISABLED"
+                    )
+                if not locked_existing.email_verified:
+                    raise ConflictError(
+                        message=(
+                            "An unverified account with this email already exists. "
+                            "Verify your email and sign in with password before linking Google."
+                        ),
+                        code="OAUTH_ACCOUNT_LINK_REQUIRED",
                     )
 
                 self._db.add(
@@ -1183,6 +1229,7 @@ class AuthService:
                 sa.select(OAuthIdentity)
                 .where(OAuthIdentity.user_id == locked_user.id)
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
         ).all()
         target = next((item for item in identities if item.provider == provider), None)

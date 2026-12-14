@@ -804,3 +804,241 @@ async def test_pg_deterministic_concurrent_oauth_linking_and_unlinking(
             )
         ).all()
         assert len(surviving) == 1
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_pg_deterministic_change_password_vs_reset_password_no_stale_override(
+    pg_harness: _PgConcurrencyHarness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test A: stale identity-map UserSession/User must refresh after reset_password commit."""
+    from contextvars import ContextVar
+
+    from atlas.auth.security import verify_password
+
+    email = f"pg-det-chg-reset-{uuid.uuid4().hex[:8]}@example.com"
+    pg_harness.created_emails.append(email)
+    transport = ASGITransport(app=pg_harness.app)  # type: ignore[arg-type]
+
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        reg = await client.post(
+            "/api/v1/auth/desktop/register",
+            headers=DESKTOP_HEADERS,
+            json={"email": email, "password": "OldStrongPassword1"},
+        )
+        assert reg.status_code == 201
+        access_token = reg.json()["access_token"]
+        user_id = uuid.UUID(reg.json()["user"]["id"])
+
+        forgot = await client.post("/api/v1/auth/forgot-password", json={"email": email})
+        assert forgot.status_code == 200
+        reset_match = re.search(
+            r"token:\s*([A-Za-z0-9_-]+)", pg_harness.outbox.outbox[-1].text_body
+        )
+        assert reset_match is not None
+        reset_token = reset_match.group(1)
+
+    role_var: ContextVar[str | None] = ContextVar("test_a_role", default=None)
+    change_before_lock = asyncio.Event()
+    reset_committed = asyncio.Event()
+    orig_lock_user = AuthService._lock_user
+
+    async def _pause_change_before_lock(
+        self: AuthService, target_user_id: uuid.UUID
+    ) -> User | None:
+        if role_var.get() == "change_task":
+            change_before_lock.set()
+            await asyncio.wait_for(reset_committed.wait(), timeout=5.0)
+        return await orig_lock_user(self, target_user_id)
+
+    async def _run_change() -> tuple[int, str | None]:
+        # Independent FastAPI request -> _resolve_auth_context preloads identity_map,
+        # then change_password pauses before _lock_user.
+        role_var.set("change_task")
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            res = await client.post(
+                "/api/v1/auth/change-password",
+                headers={"Authorization": f"Bearer {access_token}"},
+                json={
+                    "current_password": "OldStrongPassword1",
+                    "new_password": "AttackerNewPassword3",
+                },
+            )
+            body = res.json()
+            return res.status_code, body["error"]["code"] if "error" in body else None
+
+    async def _run_reset() -> int:
+        await asyncio.wait_for(change_before_lock.wait(), timeout=5.0)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            res = await client.post(
+                "/api/v1/auth/reset-password",
+                json={"token": reset_token, "new_password": "ResetStrongPassword2"},
+            )
+            status_code = res.status_code
+        reset_committed.set()
+        return status_code
+
+    with monkeypatch.context() as mp:
+        mp.setattr(AuthService, "_lock_user", _pause_change_before_lock)
+        change_task = asyncio.create_task(_run_change(), name="change_task")
+        reset_task = asyncio.create_task(_run_reset(), name="reset_task")
+        (change_status, change_code), reset_status = await asyncio.gather(
+            change_task, reset_task
+        )
+
+    assert reset_status == 200
+    assert change_status == 401
+    assert change_code == "SESSION_REVOKED"
+
+    async with pg_harness.factory() as check_db:
+        db_user = await check_db.scalar(sa.select(User).where(User.id == user_id))
+        assert db_user is not None
+        assert verify_password("ResetStrongPassword2", db_user.password_hash) is True
+        assert verify_password("AttackerNewPassword3", db_user.password_hash) is False
+        active_sessions = (
+            await check_db.scalars(
+                sa.select(UserSession).where(
+                    UserSession.user_id == user_id,
+                    UserSession.revoked_at.is_(None),
+                )
+            )
+        ).all()
+        assert active_sessions == []
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_pg_deterministic_oauth_branch2_login_vs_unlink_returns_409(
+    pg_harness: _PgConcurrencyHarness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test B: concurrent unlink during OAuth Branch 2 login returns 409 (no StaleDataError)."""
+    email = f"pg-det-b2-unlink-{uuid.uuid4().hex[:8]}@example.com"
+    fixed_sub = f"sub-branch2-{uuid.uuid4().hex[:8]}"
+    pg_harness.created_emails.append(email)
+    transport = ASGITransport(app=pg_harness.app)  # type: ignore[arg-type]
+
+    class _FixedSubFakeGoogle:
+        def build_authorization_url(
+            self, *, state: str, code_challenge: str, nonce: str, **_kw: object
+        ) -> str:
+            return f"https://accounts.google.com/o/oauth2/v2/auth?state={state}&nonce={nonce}"
+
+        async def exchange_code_and_verify(
+            self, *, expected_nonce: str, **_kw: object
+        ) -> GoogleUserInfo:
+            return GoogleUserInfo(
+                sub=fixed_sub,
+                email=email,
+                email_verified=True,
+                name="Fixed OAuth User",
+                nonce=expected_nonce,
+            )
+
+    pg_harness.app.state.google_oauth_client = _FixedSubFakeGoogle()  # type: ignore[attr-defined]
+
+    async with AsyncClient(transport=transport, base_url="http://testserver") as c:
+        reg = await c.post(
+            "/api/v1/auth/register",
+            json={"email": email, "password": "StrongPassword1"},
+        )
+        assert reg.status_code == 201
+        tok = reg.json()["access_token"]
+        user_id = uuid.UUID(reg.json()["user"]["id"])
+
+        link_start = await c.get(
+            "/api/v1/auth/oauth/google/start",
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert link_start.status_code == 200
+        link_cb = await c.get(
+            "/api/v1/auth/oauth/google/callback",
+            params={"code": "link-code", "state": link_start.json()["state"]},
+        )
+        assert link_cb.status_code == 200
+
+    async with pg_harness.factory() as pre_db:
+        pre_identities = (
+            await pre_db.scalars(
+                sa.select(OAuthIdentity).where(OAuthIdentity.user_id == user_id)
+            )
+        ).all()
+        assert len(pre_identities) == 1
+        pre_session_ids = set(
+            (
+                await pre_db.scalars(
+                    sa.select(UserSession.id).where(UserSession.user_id == user_id)
+                )
+            ).all()
+        )
+
+    async with AsyncClient(transport=transport, base_url="http://testserver") as starter:
+        login_start = await starter.get("/api/v1/auth/oauth/google/start")
+        assert login_start.status_code == 200
+        login_state = login_start.json()["state"]
+        login_cookie = starter.cookies.get("atlas_oauth_state")
+        assert login_cookie
+
+    from contextvars import ContextVar
+
+    role_var: ContextVar[str | None] = ContextVar("test_b_role", default=None)
+    branch2_after_lookup = asyncio.Event()
+    unlink_committed = asyncio.Event()
+    orig_lock_user = AuthService._lock_user
+
+    async def _pause_branch2_before_lock(
+        self: AuthService, target_user_id: uuid.UUID
+    ) -> User | None:
+        if role_var.get() == "oauth_branch2_task":
+            branch2_after_lookup.set()
+            await asyncio.wait_for(unlink_committed.wait(), timeout=5.0)
+        return await orig_lock_user(self, target_user_id)
+
+    async def _run_branch2_login() -> tuple[int, str | None]:
+        role_var.set("oauth_branch2_task")
+        async with AsyncClient(transport=transport, base_url="http://testserver") as c:
+            c.cookies.set("atlas_oauth_state", login_cookie)
+            res = await c.get(
+                "/api/v1/auth/oauth/google/callback",
+                params={"code": "login-code", "state": login_state},
+            )
+            body = res.json()
+            return res.status_code, body["error"]["code"] if "error" in body else None
+
+    async def _run_unlink() -> int:
+        await asyncio.wait_for(branch2_after_lookup.wait(), timeout=5.0)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as c:
+            res = await c.delete(
+                "/api/v1/auth/oauth/identities/google",
+                headers={"Authorization": f"Bearer {tok}"},
+            )
+            status_code = res.status_code
+        unlink_committed.set()
+        return status_code
+
+    with monkeypatch.context() as mp:
+        mp.setattr(AuthService, "_lock_user", _pause_branch2_before_lock)
+        b2_task = asyncio.create_task(_run_branch2_login(), name="oauth_branch2_task")
+        unlink_task = asyncio.create_task(_run_unlink(), name="unlink_task")
+        (b2_status, b2_code), unlink_status = await asyncio.gather(b2_task, unlink_task)
+
+    assert unlink_status == 200
+    assert b2_status == 409
+    assert b2_code == "OAUTH_CONCURRENT_CONFLICT"
+
+    async with pg_harness.factory() as post_db:
+        post_identities = (
+            await post_db.scalars(
+                sa.select(OAuthIdentity).where(OAuthIdentity.user_id == user_id)
+            )
+        ).all()
+        assert post_identities == []
+        post_session_ids = set(
+            (
+                await post_db.scalars(
+                    sa.select(UserSession.id).where(UserSession.user_id == user_id)
+                )
+            ).all()
+        )
+        assert post_session_ids == pre_session_ids
