@@ -203,6 +203,17 @@ def test_settings_hardening_rejects_weak_secrets_bad_cors_and_invalid_proxy_cidr
             google_redirect_uri="http://atlas.example.com/auth/callback/google",
         )
 
+    # Padded JWT_SECRET_KEY matching RATE_LIMIT_HMAC_KEY rejected in prod
+    with pytest.raises(ValidationError):
+        Settings(
+            app_env="production",
+            jwt_secret_key=f"  {strong_jwt}  ",
+            rate_limit_hmac_key=strong_jwt,
+            cookie_secure=True,
+            frontend_url="https://atlas.example.com",
+            cors_origins=["https://atlas.example.com"],
+        )
+
     # Fallback HMAC key is domain-separated and distinct from raw JWT secret
     fallback_cfg = Settings(app_env="test", jwt_secret_key=strong_jwt, rate_limit_hmac_key="")
     assert fallback_cfg.get_effective_rate_limit_hmac_key() != strong_jwt
@@ -268,3 +279,17 @@ def test_extract_request_metadata_multi_xff_and_ipv4_mapped_ipv6() -> None:
     )
     meta_untrusted = extract_request_metadata(untrusted_v6_mapped, settings=trusted_cfg)
     assert meta_untrusted.ip_address == "203.0.113.77"
+
+    # IPv4-mapped IPv6 trusted CIDR matches raw peer/hop before formatting output
+    import ipaddress
+
+    from atlas.api.deps import resolve_client_ip
+
+    assert (
+        resolve_client_ip(
+            "::ffff:10.0.0.1",
+            "203.0.113.50",
+            [ipaddress.ip_network("::ffff:10.0.0.0/104")],
+        )
+        == "203.0.113.50"
+    )

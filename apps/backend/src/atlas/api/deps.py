@@ -110,35 +110,36 @@ def resolve_client_ip(
     if not peer_ip:
         return None
     try:
-        peer_addr = _normalize_ip_address(ipaddress.ip_address(peer_ip.strip()))
+        raw_peer = ipaddress.ip_address(peer_ip.strip())
     except ValueError:
         return peer_ip
+    peer_ip_str = str(_normalize_ip_address(raw_peer))
 
     # Only honor X-Forwarded-For when the direct TCP peer is an explicitly trusted proxy.
-    if not trusted_proxy_networks or not _is_ip_in_networks(peer_addr, trusted_proxy_networks):
-        return str(peer_addr)
+    if not trusted_proxy_networks or not _is_ip_in_networks(raw_peer, trusted_proxy_networks):
+        return peer_ip_str
 
     if not x_forwarded_for:
-        return str(peer_addr)
+        return peer_ip_str
 
     header_lines = [x_forwarded_for] if isinstance(x_forwarded_for, str) else list(x_forwarded_for)
     raw_hops = [item for line in header_lines for item in line.split(",")]
     if not raw_hops:
-        return str(peer_addr)
+        return peer_ip_str
 
     # Walk right-to-left across folded header lines: nearest proxy appended the previous
     # hop's IP, whereas leftmost entries can be freely forged by untrusted clients.
-    last_valid_ip = str(peer_addr)
+    last_valid_ip = peer_ip_str
     for raw_hop in reversed(raw_hops):
         hop = raw_hop.strip()
         if not hop:
             continue
         try:
-            hop_addr = _normalize_ip_address(ipaddress.ip_address(hop))
+            parsed_hop = ipaddress.ip_address(hop)
         except ValueError:
             return last_valid_ip
-        last_valid_ip = str(hop_addr)
-        if not _is_ip_in_networks(hop_addr, trusted_proxy_networks):
+        last_valid_ip = str(_normalize_ip_address(parsed_hop))
+        if not _is_ip_in_networks(parsed_hop, trusted_proxy_networks):
             return last_valid_ip
 
     return last_valid_ip

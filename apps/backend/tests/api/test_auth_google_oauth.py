@@ -335,3 +335,53 @@ async def test_google_oauth_provider_error_clears_cookie_and_revoked_link_sessio
     )
     assert rejected_link.status_code == 401
     assert rejected_link.json()["error"]["code"] == "SESSION_REVOKED"
+
+
+@pytest.mark.asyncio
+async def test_google_oauth_expired_link_session_rejected(
+    app_client: AsyncClient, fake_google_oauth: Any
+) -> None:
+    import uuid
+    from datetime import UTC, datetime, timedelta
+
+    import sqlalchemy as sa
+
+    from atlas.auth.models import UserSession
+
+    reg = await app_client.post(
+        "/api/v1/auth/register",
+        json={"email": "link-expired@example.com", "password": "StrongPassword1"},
+    )
+    assert reg.status_code == 201
+    access_token = reg.json()["access_token"]
+    session_id = uuid.UUID(reg.json()["session_id"])
+
+    link_start = await app_client.get(
+        "/api/v1/auth/oauth/google/start",
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
+    assert link_start.status_code == 200
+    link_state = link_start.json()["state"]
+
+    # Expire originating link session in DB without revoking it
+    asgi_app = app_client._transport.app  # type: ignore[attr-defined]
+    async with asgi_app.state.session_factory() as db:
+        await db.execute(
+            sa.update(UserSession)
+            .where(UserSession.id == session_id)
+            .values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
+        )
+        await db.commit()
+
+    fake_google_oauth.next_user = GoogleUserInfo(
+        sub="google-sub-after-expiry",
+        email="link-expired@example.com",
+        email_verified=True,
+        name="After Expiry",
+    )
+    expired_link = await app_client.get(
+        "/api/v1/auth/oauth/google/callback",
+        params={"code": "link-code", "state": link_state},
+    )
+    assert expired_link.status_code == 401
+    assert expired_link.json()["error"]["code"] == "SESSION_EXPIRED"

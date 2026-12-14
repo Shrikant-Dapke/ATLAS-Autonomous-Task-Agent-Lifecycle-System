@@ -17,7 +17,7 @@ import {
 const API_BASE_URL = process.env.ATLAS_API_BASE_URL ?? "http://localhost:8000/api/v1";
 const RENDERER_FILE_PATH = path.join(__dirname, "../renderer/index.html");
 const RENDERER_FILE_URL = pathToFileURL(RENDERER_FILE_PATH).href;
-const DEV_URL = process.env.ELECTRON_RENDERER_URL;
+const DEV_URL = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined;
 const DEV_ORIGIN = DEV_URL ? new URL(DEV_URL).origin : undefined;
 
 async function readBoundedBodyText(res: Response): Promise<string> {

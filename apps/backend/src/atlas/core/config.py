@@ -216,7 +216,7 @@ class Settings(BaseSettings):
                 not hmac_stripped
                 or len(hmac_stripped) < 16
                 or len(set(hmac_stripped)) < 8
-                or hmac_stripped == self.jwt_secret_key
+                or hmac_stripped == secret_stripped
             ):
                 raise ValueError(
                     "RATE_LIMIT_HMAC_KEY must be explicitly set (>=16 chars, high-entropy, "
