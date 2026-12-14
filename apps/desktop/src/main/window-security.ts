@@ -87,7 +87,10 @@ export function isAllowedNavigationUrl(
         const rendererPath = path.win32.normalize(fileURLToPath(rendererParsed)).toLowerCase();
         return targetPath === rendererPath;
       }
-      return parsed.pathname === rendererParsed.pathname;
+      return (
+        (parsed.hostname === "" || parsed.hostname === rendererParsed.hostname) &&
+        parsed.pathname === rendererParsed.pathname
+      );
     }
     return false;
   } catch {
@@ -129,7 +132,7 @@ export function isAllowedApiSubPath(pathOnly: string): boolean {
   return false;
 }
 
-const PRE_NORMALIZATION_FORBIDDEN_RE = /%2e|%2f|%5c|%25|%00|%0a|%0d|[\r\n\0#\\]/i;
+const PRE_NORMALIZATION_FORBIDDEN_RE = /%2e|%2f|%5c|%25|%00|%0a|%0d|[\u0000-\u001f\u007f#\\]/i;
 
 export function validateApiRequest(input: ApiProxyRequestInput): ValidatedApiRequest {
   const method = (input.method ?? "GET").toUpperCase();

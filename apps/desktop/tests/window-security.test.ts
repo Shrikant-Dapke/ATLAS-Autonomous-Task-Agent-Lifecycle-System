@@ -56,6 +56,25 @@ describe("Electron window security hardening", () => {
       false,
     );
     expect(isAllowedNavigationUrl("javascript:alert(1)", devOrigin, rendererUrl)).toBe(false);
+
+    // Non-Windows file:// checks hostname parity as well as pathname
+    const posixRendererUrl = "file:///opt/atlas/out/renderer/index.html";
+    expect(
+      isAllowedNavigationUrl(
+        "file:///opt/atlas/out/renderer/index.html",
+        undefined,
+        posixRendererUrl,
+        "linux",
+      ),
+    ).toBe(true);
+    expect(
+      isAllowedNavigationUrl(
+        "file://evil/opt/atlas/out/renderer/index.html",
+        undefined,
+        posixRendererUrl,
+        "linux",
+      ),
+    ).toBe(false);
   });
 });
 
@@ -104,9 +123,16 @@ describe("Desktop IPC API proxy validation (dual pre/post-normalization + deskto
       "/auth/desktop/login%2f..%2fadmin",
       "/auth/desktop/login#fragment",
       "/auth/desktop/login\\..\\admin",
+      "/auth/desktop/login\t/../../admin",
+      "/auth/desktop/login\x1f/admin",
     ]) {
       expect(() => validateApiRequest({ method: "GET", path: badPath })).toThrow();
     }
+
+    // Control characters also blocked by buildValidatedApiUrl defense-in-depth
+    expect(() =>
+      buildValidatedApiUrl("http://localhost:8000/api/v1", "/auth/desktop/\t../admin"),
+    ).toThrow();
 
     // Post-normalization defense-in-depth inside buildValidatedApiUrl catches traversal even alone
     expect(() =>

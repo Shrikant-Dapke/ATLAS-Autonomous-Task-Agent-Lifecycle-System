@@ -2,12 +2,12 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import type {
   ApiErrorEnvelope,
   HealthResponse,
-  MessageResponse,
   ReadyResponse,
   TokenPairResponse,
   UserProfile,
 } from "@atlas/shared-types";
 import type { DesktopApiRequest, DesktopApiResponse, DesktopBridge } from "../../preload/index";
+import { performDesktopLogout } from "./desktop-logout";
 
 declare global {
   interface Window {
@@ -47,6 +47,7 @@ export default function App() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
 
   const refreshBackendStatus = useCallback(async () => {
     setStatusError(null);
@@ -67,8 +68,9 @@ export default function App() {
       if (
         parsedReady &&
         !("error" in parsedReady) &&
-        parsedReady.components?.database &&
-        parsedReady.components?.redis
+        typeof parsedReady.status === "string" &&
+        typeof parsedReady.components?.database?.status === "string" &&
+        typeof parsedReady.components?.redis?.status === "string"
       ) {
         setReady(parsedReady);
       } else {
@@ -82,15 +84,26 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     if (window.atlasDesktop) {
-      void window.atlasDesktop.getAppInfo().then((info) => {
-        setApiBaseUrl(info.apiBaseUrl);
-        setPlatform(`${info.name} v${info.version} (${info.platform})`);
-        void refreshBackendStatus();
-      });
+      void window.atlasDesktop
+        .getAppInfo()
+        .then((info) => {
+          if (cancelled) return;
+          setApiBaseUrl(info.apiBaseUrl);
+          setPlatform(`${info.name} v${info.version} (${info.platform})`);
+          void refreshBackendStatus();
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          setStatusError(err instanceof Error ? err.message : "Desktop IPC error");
+        });
     } else {
       setStatusError("Desktop IPC bridge unavailable.");
     }
+    return () => {
+      cancelled = true;
+    };
   }, [refreshBackendStatus]);
 
   const handleLogin = async (e: FormEvent) => {
@@ -152,24 +165,31 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    if (isLoggingOut) return;
+    setIsLoggingOut(true);
     setAuthError(null);
-    if (accessToken) {
-      await performDesktopRequest({
-        method: "POST",
-        path: "/auth/desktop/logout",
-        headers: {
-          authorization: `Bearer ${accessToken}`,
-          "content-type": "application/json",
-        },
-        body: "{}",
-      })
-        .then((res) => safeParseJson<MessageResponse>(res.bodyText))
-        .catch(() => undefined);
+    setAuthNotice(null);
+    try {
+      const result = await performDesktopLogout({
+        accessToken,
+        refreshToken,
+        requestFn: performDesktopRequest,
+      });
+      if (result.revoked) {
+        setAccessToken(null);
+        setRefreshToken(null);
+        setUser(null);
+        setAuthNotice("Signed out.");
+      } else {
+        if (result.refreshedTokens) {
+          setAccessToken(result.refreshedTokens.accessToken);
+          setRefreshToken(result.refreshedTokens.refreshToken);
+        }
+        setAuthError(result.errorMessage ?? "Sign out failed; server session may still be active.");
+      }
+    } finally {
+      setIsLoggingOut(false);
     }
-    setAccessToken(null);
-    setRefreshToken(null);
-    setUser(null);
-    setAuthNotice("Signed out.");
   };
 
   return (
@@ -218,14 +238,14 @@ export default function App() {
           {authNotice}
         </p>
       )}
+      {authError && (
+        <p className="rounded border border-rose-700 bg-rose-950/60 p-2.5 text-xs text-rose-200">
+          {authError}
+        </p>
+      )}
       {!user ? (
         <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
           <h2 className="text-sm font-semibold text-slate-200">Sign In to ATLAS Backend</h2>
-          {authError && (
-            <p className="rounded border border-rose-700 bg-rose-950/60 p-2.5 text-xs text-rose-200">
-              {authError}
-            </p>
-          )}
           <form onSubmit={handleLogin} className="space-y-3">
             <input
               type="email"
@@ -271,8 +291,9 @@ export default function App() {
             )}
             <button
               type="button"
+              disabled={isLoggingOut}
               onClick={() => void handleLogout()}
-              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs hover:bg-slate-800"
+              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs hover:bg-slate-800 disabled:opacity-50"
             >
               Sign Out
             </button>

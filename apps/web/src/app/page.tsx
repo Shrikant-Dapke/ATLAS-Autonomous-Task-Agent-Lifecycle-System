@@ -10,7 +10,8 @@ import type {
   UserProfile,
   WebAuthResponse,
 } from "@atlas/shared-types";
-import { AtlasApiClient } from "@/lib/api-client";
+import { AtlasApiClient, AtlasApiError } from "@/lib/api-client";
+import { isValidReadyResponse } from "@/lib/ready-guard";
 import {
   dedupeSilentRefresh,
   getSilentRefreshGeneration,
@@ -38,6 +39,7 @@ export default function HomePage() {
 
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -47,7 +49,12 @@ export default function HomePage() {
       const h = await api.health();
       setHealth(h);
       const r = await api.ready();
-      setReady(r);
+      if (isValidReadyResponse(r)) {
+        setReady(r);
+      } else {
+        setReady(null);
+        setBackendError("Readiness response malformed or unavailable");
+      }
     } catch (err) {
       setHealth(null);
       setReady(null);
@@ -146,8 +153,10 @@ export default function HomePage() {
   };
 
   const handleLogout = async (allDevices = false) => {
-    if (!accessToken) return;
+    if (!accessToken || isLoggingOut) return;
+    setIsLoggingOut(true);
     setErrorMessage(null);
+    setStatusMessage(null);
     resetSilentRefreshCache();
     let signoutError: string | null = null;
     try {
@@ -157,24 +166,24 @@ export default function HomePage() {
         await api.logout(accessToken);
       }
     } catch (err) {
-      // If access token expired right before clicking Sign Out, rotate once via cookie
-      // and retry logout so the server clears HttpOnly cookies cleanly.
-      try {
-        const refreshed = await api.refresh();
-        if (allDevices) {
-          await api.logoutAll(refreshed.access_token);
-        } else {
-          await api.logout(refreshed.access_token);
+      // Only retry refresh once when logout fails with HTTP 401 (e.g. expired access token).
+      if (err instanceof AtlasApiError && err.status === 401) {
+        try {
+          const refreshed = await api.refresh();
+          if (allDevices) {
+            await api.logoutAll(refreshed.access_token);
+          } else {
+            await api.logout(refreshed.access_token);
+          }
+        } catch (retryErr) {
+          signoutError =
+            retryErr instanceof Error ? retryErr.message : "Sign out request failed";
         }
-      } catch (retryErr) {
-        signoutError =
-          retryErr instanceof Error
-            ? retryErr.message
-            : err instanceof Error
-              ? err.message
-              : "Sign out request failed";
+      } else {
+        signoutError = err instanceof Error ? err.message : "Sign out request failed";
       }
     } finally {
+      setIsLoggingOut(false);
       setAccessToken(null);
       setUser(null);
       setSessions([]);
@@ -442,15 +451,17 @@ export default function HomePage() {
               </button>
               <button
                 type="button"
+                disabled={isLoggingOut}
                 onClick={() => void handleLogout(false)}
-                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50"
               >
                 Sign Out
               </button>
               <button
                 type="button"
+                disabled={isLoggingOut}
                 onClick={() => void handleLogout(true)}
-                className="rounded-lg border border-rose-700 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-950"
+                className="rounded-lg border border-rose-700 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-950 disabled:opacity-50"
               >
                 Sign Out All Devices
               </button>
