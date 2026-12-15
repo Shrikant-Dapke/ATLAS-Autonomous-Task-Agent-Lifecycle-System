@@ -33,9 +33,11 @@ def get_redis_client() -> Redis | None:
     return _redis_client
 
 
-async def check_redis_health(client: Redis | None = None) -> tuple[bool, str | None]:
+async def check_redis_health(
+    client: Redis | None = None, *, allow_global_fallback: bool = True
+) -> tuple[bool, str | None]:
     """Ping Redis to verify connectivity."""
-    target = client or _redis_client
+    target = client if (client is not None or not allow_global_fallback) else _redis_client
     if target is None:
         return False, "Redis client not initialized"
     try:

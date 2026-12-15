@@ -67,9 +67,11 @@ async def get_db_session() -> AsyncIterator[AsyncSession]:
         yield session
 
 
-async def check_database_health(engine: AsyncEngine | None = None) -> tuple[bool, str | None]:
+async def check_database_health(
+    engine: AsyncEngine | None = None, *, allow_global_fallback: bool = True
+) -> tuple[bool, str | None]:
     """Execute a lightweight SELECT 1 health check."""
-    target = engine or _engine
+    target = engine if (engine is not None or not allow_global_fallback) else _engine
     if target is None:
         return False, "Database engine not initialized"
     try:

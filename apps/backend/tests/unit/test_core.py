@@ -152,12 +152,29 @@ async def test_request_id_sanitization_security_headers_and_ready_redaction() ->
         assert auth_res.headers["Cache-Control"] == "no-store"
         assert auth_res.headers["Pragma"] == "no-cache"
 
-        # /ready in production sanitizes underlying DB/Redis error details
+        # /ready in production sanitizes underlying DB/Redis error details even when
+        # failing engines/clients raise exceptions containing internal hostnames/secrets.
+        class _FailingEngine:
+            def connect(self) -> None:
+                raise RuntimeError(
+                    "postgresql://atlas:supersecret@db.internal:5433/atlas refused"
+                )
+
+        class _FailingRedis:
+            async def ping(self) -> bool:
+                raise RuntimeError("redis://:redissecret@redis.internal:6379 timeout")
+
+        app.state.db_engine = _FailingEngine()
+        app.state.redis = _FailingRedis()
         ready_res = await client.get("/api/v1/ready")
         assert ready_res.status_code == 503
         ready_body = ready_res.json()
-        assert ready_body["components"]["database"]["detail"] == "unavailable"
-        assert ready_body["components"]["redis"]["detail"] == "unavailable"
+        assert ready_body["components"]["database"] == {"status": "error", "detail": "unavailable"}
+        assert ready_body["components"]["redis"] == {"status": "error", "detail": "unavailable"}
+        assert "supersecret" not in ready_res.text
+        assert "redissecret" not in ready_res.text
+        assert "db.internal" not in ready_res.text
+        assert "redis.internal" not in ready_res.text
 
     # Expanded log redaction keys
     redacted = redact_sensitive_fields(

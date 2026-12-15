@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from atlas.api.deps import get_app_settings
 from atlas.core.config import Settings
-from atlas.db.redis import check_redis_health, get_redis_client
+from atlas.db.redis import check_redis_health
 from atlas.db.session import check_database_health
 
 router = APIRouter(tags=["health"])
@@ -47,10 +47,10 @@ async def ready(
 ) -> JSONResponse:
     """Readiness endpoint verifying PostgreSQL and Redis connectivity."""
     engine = getattr(request.app.state, "db_engine", None)
-    redis_client = getattr(request.app.state, "redis", None) or get_redis_client()
+    redis_client = getattr(request.app.state, "redis", None)
 
-    db_ok, db_detail = await check_database_health(engine)
-    redis_ok, redis_detail = await check_redis_health(redis_client)
+    db_ok, db_detail = await check_database_health(engine, allow_global_fallback=False)
+    redis_ok, redis_detail = await check_redis_health(redis_client, allow_global_fallback=False)
 
     sanitize_details = settings.app_env in ("staging", "production")
     safe_db_detail = "unavailable" if (sanitize_details and not db_ok) else db_detail
