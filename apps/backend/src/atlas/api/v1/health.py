@@ -1,10 +1,11 @@
 """Health and readiness endpoints."""
 
-from fastapi import APIRouter, Request, status
+from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from atlas.core.config import get_settings
+from atlas.api.deps import get_app_settings
+from atlas.core.config import Settings
 from atlas.db.redis import check_redis_health, get_redis_client
 from atlas.db.session import check_database_health
 
@@ -29,9 +30,8 @@ class ReadyResponse(BaseModel):
 
 
 @router.get("/health", response_model=HealthResponse)
-async def health() -> HealthResponse:
+async def health(settings: Settings = Depends(get_app_settings)) -> HealthResponse:
     """Liveness endpoint."""
-    settings = get_settings()
     return HealthResponse(
         status="ok",
         service=settings.app_name,
@@ -41,7 +41,10 @@ async def health() -> HealthResponse:
 
 
 @router.get("/ready", response_model=ReadyResponse)
-async def ready(request: Request) -> JSONResponse:
+async def ready(
+    request: Request,
+    settings: Settings = Depends(get_app_settings),
+) -> JSONResponse:
     """Readiness endpoint verifying PostgreSQL and Redis connectivity."""
     engine = getattr(request.app.state, "db_engine", None)
     redis_client = getattr(request.app.state, "redis", None) or get_redis_client()
@@ -49,12 +52,18 @@ async def ready(request: Request) -> JSONResponse:
     db_ok, db_detail = await check_database_health(engine)
     redis_ok, redis_detail = await check_redis_health(redis_client)
 
+    sanitize_details = settings.app_env in ("staging", "production")
+    safe_db_detail = "unavailable" if (sanitize_details and not db_ok) else db_detail
+    safe_redis_detail = "unavailable" if (sanitize_details and not redis_ok) else redis_detail
+
     is_ready = db_ok and redis_ok
     payload = ReadyResponse(
         status="ready" if is_ready else "degraded",
         components={
-            "database": ComponentStatus(status="ok" if db_ok else "error", detail=db_detail),
-            "redis": ComponentStatus(status="ok" if redis_ok else "error", detail=redis_detail),
+            "database": ComponentStatus(status="ok" if db_ok else "error", detail=safe_db_detail),
+            "redis": ComponentStatus(
+                status="ok" if redis_ok else "error", detail=safe_redis_detail
+            ),
         },
     )
     return JSONResponse(

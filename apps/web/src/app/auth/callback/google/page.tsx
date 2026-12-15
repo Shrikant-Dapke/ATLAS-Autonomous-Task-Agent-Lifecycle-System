@@ -13,6 +13,27 @@ function GoogleCallbackInner() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    const oauthError = searchParams.get("error");
+    if (oauthError) {
+      let cancelled = false;
+      void dedupeOneShotAction(`oauth:google:error:${oauthError}`, () =>
+        api.reportGoogleOAuthError(oauthError),
+      )
+        .then((msg) => {
+          if (!cancelled) {
+            setError(msg);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setError("Google OAuth sign-in was cancelled or denied.");
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     const code = searchParams.get("code");
     const state = searchParams.get("state");
     if (!code || !state) {

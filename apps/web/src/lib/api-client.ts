@@ -255,6 +255,19 @@ export class AtlasApiClient {
     return this.request<WebAuthResponse>(`/auth/oauth/google/callback?${qs}`);
   }
 
+  async reportGoogleOAuthError(error: string): Promise<string> {
+    const qs = new URLSearchParams({ error }).toString();
+    try {
+      await this.request<unknown>(`/auth/oauth/google/callback?${qs}`);
+      return "Google OAuth sign-in was cancelled or denied.";
+    } catch (err) {
+      if (err instanceof AtlasApiError) {
+        return err.message;
+      }
+      return "Google OAuth sign-in was cancelled or denied.";
+    }
+  }
+
   listOAuthIdentities(accessToken: string): Promise<OAuthIdentityInfo[]> {
     return this.request<OAuthIdentityInfo[]>("/auth/oauth/identities", { accessToken });
   }

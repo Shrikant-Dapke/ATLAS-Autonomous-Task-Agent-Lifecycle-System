@@ -29,6 +29,13 @@ SENSITIVE_KEYS = frozenset(
         "gemini_api_key",
         "google_client_secret",
         "code_verifier",
+        "oauth_state",
+        "atlas_refresh_token",
+        "atlas_csrf_token",
+        "atlas_oauth_state",
+        "rate_limit_hmac_key",
+        "client_secret",
+        "x-atlas-desktop-client",
     }
 )
 

@@ -11,7 +11,7 @@ from atlas.auth.oauth_google import GoogleOAuthClient
 from atlas.core.config import Settings, get_settings
 from atlas.core.errors import register_exception_handlers
 from atlas.core.logging import configure_logging, get_logger
-from atlas.core.middleware import RequestIDMiddleware
+from atlas.core.middleware import RequestIDMiddleware, SecurityHeadersMiddleware
 from atlas.db.redis import close_redis, init_redis
 from atlas.db.session import close_db, init_db
 from atlas.email.factory import create_email_provider
@@ -67,6 +67,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ],
         expose_headers=["X-Request-ID", "Retry-After"],
     )
+    application.add_middleware(SecurityHeadersMiddleware)
     application.add_middleware(RequestIDMiddleware)
     register_exception_handlers(application)
     application.include_router(api_v1_router)

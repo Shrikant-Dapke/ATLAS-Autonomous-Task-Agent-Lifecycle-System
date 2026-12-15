@@ -315,11 +315,7 @@ class AuthService:
                 message="Invalid email or password.", code="INVALID_CREDENTIALS"
             )
 
-        if not user.is_active:
-            raise AuthorizationError(
-                message="Account is disabled.", code="ACCOUNT_DISABLED"
-            )
-
+        # Check lockout first before verifying password
         locked_until = as_utc(user.locked_until)
         if locked_until is not None and locked_until > now:
             await AuditService.record(
@@ -336,18 +332,30 @@ class AuthService:
             )
 
         if not verify_password(password, user.password_hash):
-            user.failed_login_attempts += 1
-            if user.failed_login_attempts >= self._settings.auth_max_failed_login_attempts:
-                user.locked_until = now + timedelta(minutes=self._settings.auth_lockout_minutes)
-                await AuditService.record(
-                    self._db,
-                    "auth.account_locked",
-                    user_id=user.id,
-                    status="failure",
-                    ip_address=meta.ip_address,
-                    user_agent=meta.user_agent,
-                    metadata={"failed_attempts": user.failed_login_attempts},
-                )
+            if user.is_active:
+                user.failed_login_attempts += 1
+                if user.failed_login_attempts >= self._settings.auth_max_failed_login_attempts:
+                    user.locked_until = now + timedelta(
+                        minutes=self._settings.auth_lockout_minutes
+                    )
+                    await AuditService.record(
+                        self._db,
+                        "auth.account_locked",
+                        user_id=user.id,
+                        status="failure",
+                        ip_address=meta.ip_address,
+                        user_agent=meta.user_agent,
+                        metadata={"failed_attempts": user.failed_login_attempts},
+                    )
+                else:
+                    await AuditService.record(
+                        self._db,
+                        "auth.login_failed",
+                        user_id=user.id,
+                        status="failure",
+                        ip_address=meta.ip_address,
+                        user_agent=meta.user_agent,
+                    )
             else:
                 await AuditService.record(
                     self._db,
@@ -356,10 +364,25 @@ class AuthService:
                     status="failure",
                     ip_address=meta.ip_address,
                     user_agent=meta.user_agent,
+                    metadata={"reason": "inactive_account"},
                 )
             await self._db.commit()
             raise AuthenticationError(
                 message="Invalid email or password.", code="INVALID_CREDENTIALS"
+            )
+
+        if not user.is_active:
+            await AuditService.record(
+                self._db,
+                "auth.login_blocked_disabled",
+                user_id=user.id,
+                status="failure",
+                ip_address=meta.ip_address,
+                user_agent=meta.user_agent,
+            )
+            await self._db.commit()
+            raise AuthorizationError(
+                message="Account is disabled.", code="ACCOUNT_DISABLED"
             )
 
         user.failed_login_attempts = 0
@@ -614,6 +637,8 @@ class AuthService:
         user = await self._lock_user(lookup_user_id)
         if user is None:
             raise NotFoundError(message="User not found.", code="USER_NOT_FOUND")
+        if not user.is_active:
+            raise AuthorizationError(message="Account is disabled.", code="ACCOUNT_DISABLED")
 
         token_row = await self._db.scalar(
             sa.select(EmailVerificationToken)
@@ -621,7 +646,11 @@ class AuthService:
             .with_for_update()
             .execution_options(populate_existing=True)
         )
-        if token_row is None or token_row.used_at is not None:
+        if (
+            token_row is None
+            or token_row.used_at is not None
+            or normalize_email(token_row.email) != user.email
+        ):
             raise AuthenticationError(
                 message="Invalid or already used verification token.",
                 code="INVALID_VERIFICATION_TOKEN",
@@ -652,7 +681,10 @@ class AuthService:
 
     async def resend_verification(self, *, email: str, meta: RequestMetadata) -> None:
         norm_email = normalize_email(email)
-        user = await self._db.scalar(sa.select(User).where(User.email == norm_email))
+        user_id = await self._db.scalar(sa.select(User.id).where(User.email == norm_email))
+        if user_id is None:
+            return
+        user = await self._lock_user(user_id)
         if user is None or not user.is_active or user.email_verified:
             return
 
@@ -691,7 +723,10 @@ class AuthService:
 
     async def forgot_password(self, *, email: str, meta: RequestMetadata) -> None:
         norm_email = normalize_email(email)
-        user = await self._db.scalar(sa.select(User).where(User.email == norm_email))
+        user_id = await self._db.scalar(sa.select(User.id).where(User.email == norm_email))
+        if user_id is None:
+            return
+        user = await self._lock_user(user_id)
         if user is None or not user.is_active:
             return
 
