@@ -1,6 +1,6 @@
 # ATLAS Milestone 2 — Authentication, RBAC & User Management
 
-**Status:** Implemented & Verified (Non-Docker Backend Unit/API/Migration Suites, Workspace Typecheck, Web/Desktop Vitest & Production Builds Passed; Live Docker PG/Redis Integration & E2E Deferred Pending Docker Daemon)
+**Status:** Implemented & Live-Verified (Backend Lint, Unit, API, Live Docker PostgreSQL 17 & Redis Integration, Concurrency, Migration Upgrade/Downgrade, Workspace Typecheck, Web/Desktop Tests & Builds, and Playwright Chromium E2E Passed)
 **Primary Reference:** [ATLAS_TECHNICAL_BLUEPRINT.md](../ATLAS_TECHNICAL_BLUEPRINT.md)
 **Prior Milestone:** [m1-foundation.md](m1-foundation.md)
 
@@ -157,17 +157,23 @@ All endpoints return JSON payloads wrapped on failure in the standard Section 14
 
 ## 8. Verification & Known Limitations
 
-### Observed Passing Checks
-- **Backend Lint (`uv run --directory apps/backend ruff check src tests`):** Passed (`All checks passed!`).
-- **Backend Unit, API & Migration Tests (`uv run --directory apps/backend pytest -v -m "not integration"`):** **59 passed, 1 skipped** (`test_gemini_live_structured_output` skipped because `GEMINI_API_KEY` is unset), **14 deselected** (PostgreSQL/Redis integration tests).
-- **Database Migration Roundtrip (`uv run --directory apps/backend pytest -v tests/integration/test_migrations.py`):** **1 passed** (`upgrade head -> downgrade 0001 -> downgrade base -> upgrade head` across all 13 M1+M2 tables, seeded roles, and 20 permissions).
-- **Workspace TypeScript Typecheck (`pnpm -r typecheck`):** Passed across `@atlas/shared-types`, `@atlas/web`, and `@atlas/desktop`.
-- **Web Unit Tests (`pnpm --filter @atlas/web test`):** **17 passed** across 4 test files (`validation.test.ts`, `ready-guard.test.ts`, `auth-dedup.test.ts`, `api-client.test.ts`).
-- **Desktop Unit Tests (`pnpm --filter @atlas/desktop test`):** **10 passed** across 2 test files (`window-security.test.ts`, `desktop-logout.test.ts`).
-- **Production Builds (`pnpm --filter @atlas/web build` & `pnpm --filter @atlas/desktop build`):** Both Next.js (14 routes) and Electron (`main`, `preload`, `renderer`) builds succeeded cleanly.
-- **Independent Security Verification (`verifier` subagent):** Static code audit passed across M1 remediation, M2 migration/schema, RBAC & security, and frontend routes with zero CRITICAL/HIGH/MEDIUM findings (4 LOW + 2 INFO findings addressed in follow-up commit). Note: the verifier subagent sandbox lacked shell/search tools, so runtime checks were executed via Gravitas-owned validators in the parent session.
+### Live Failure Remediation Summary
+Following the initial M2 verification pass against live Docker PostgreSQL 17 and Redis (`61 passed, 12 failed, 1 skipped`), three root causes were diagnosed and resolved:
+1. **Live PostgreSQL Schema Lag (`column users.account_status does not exist`, 10 failures):** The running `atlas-postgres` container (`0.0.0.0:5433->5432/tcp`) was still at Alembic revision `0001_m1_foundation_auth` because Docker Desktop was offline during initial M2 implementation. Applied `alembic upgrade head` (`0001 -> 0002_m2_rbac_user_management`), verified `alembic check`, extended `tests/integration/test_postgres_redis_integration.py` to assert all 13 M1+M2 tables, 3 roles, and 20 permissions, and added `test_real_postgres_m1_to_m2_upgrade_and_clean_roundtrip` to prove `0001` (with seeded active/inactive M1 users) upgrades to `0002`, downgrades `0001 -> base`, and upgrades cleanly on an isolated temporary PostgreSQL database.
+2. **Readiness Endpoint Global Singleton Leakage (`components.database.detail = null`, 1 failure):** `health.py`'s `ready()` and `check_database_health` / `check_redis_health` fell back to module-level global singletons (`_engine`, `_redis_client`) left populated by earlier in-process initialization when `app.state` held `None` or failing engines. Added `allow_global_fallback: bool = True` (set to `False` in `ready()`), enforced `"unavailable"` redaction on failing engines/Redis in `staging`/`production`, and added isolation + redaction regression coverage in `tests/unit/test_core.py` and `tests/api/test_health.py`.
+3. **Frontend `AuthProvider` Mount Refresh Loop (`tests/e2e/web-auth.e2e.mjs:198` timeout):** In `apps/web/src/lib/auth-context.tsx`, `refreshUserData` listed `accessToken` in its `useCallback` dependencies and was referenced by the mount `useEffect`, causing every `register()`/`login()`/`logout()` token update to re-trigger mount silent refresh. Replaced with an `accessTokenRef` synchronized across auth transitions so the mount effect executes once.
 
-### Environment Limitations (Explicitly Disclosed)
-1. **Docker Desktop Daemon Unavailable:** Docker Desktop (`//./pipe/dockerDesktopLinuxEngine`) was not running in this execution environment, so live PostgreSQL 17 / Redis integration tests (`tests/integration/test_postgres_redis_integration.py`, `test_postgres_concurrency.py`), `alembic check` against live PostgreSQL, and live Playwright/Electron E2E (`tests/e2e/*`) were not executed in M2. Migration roundtrip (`upgrade -> downgrade -> upgrade`) was verified via SQLite in `tests/integration/test_migrations.py`.
-2. **External Credentials Unset:** Live Gemini (`GEMINI_API_KEY`), live Resend (`RESEND_API_KEY`), and live Google OAuth (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`) external network calls remain unverified without credentials (`test_gemini_live_structured_output` skipped).
-3. **Scheduled Deletion Purging:** Setting `pending_deletion` records `deletion_scheduled_for = now + 30 days`; automated background ARQ purge execution after 30 days is deferred to future scheduled-job implementation (immediate anonymization works synchronously via `immediate: true`).
+### Observed Verification Scope
+- **Backend Lint (`uv run --directory apps/backend ruff check src tests`):** Passed (`All checks passed!`).
+- **Alembic Schema Check (`uv run --directory apps/backend alembic check`):** Passed (`No new upgrade operations detected.`).
+- **Full Backend Suite (`uv run --directory apps/backend pytest -v`):** Passed against live Docker PostgreSQL 17 and Redis 7 (`tests/unit`, `tests/api`, `tests/integration/test_migrations.py`, `tests/integration/test_postgres_redis_integration.py`, `tests/integration/test_postgres_concurrency.py`); only `test_gemini_live_structured_output` is skipped when `GEMINI_API_KEY` is unset.
+- **Workspace TypeScript Typecheck (`pnpm -r typecheck`):** Passed across `@atlas/shared-types`, `@atlas/web`, and `@atlas/desktop`.
+- **Web & Desktop Tests (`pnpm --filter @atlas/web test`, `pnpm --filter @atlas/desktop test`):** Vitest suites passed across web and desktop workspaces.
+- **Production Builds (`pnpm --filter @atlas/web build`, `pnpm --filter @atlas/desktop build`):** Both Next.js and Electron (`main`, `preload`, `renderer`) builds succeeded.
+- **Live Browser E2E (`node tests/e2e/web-auth.e2e.mjs`):** Playwright Chromium E2E passed end-to-end against both Next.js dev and production start servers backed by live FastAPI, PostgreSQL 17, and Redis.
+- **Independent Verification (`verifier` subagent):** Independent audit completed on M1/M2 implementation and live verification remediations.
+
+### Remaining Limitations (Explicitly Disclosed)
+1. **External Credentials Unset:** Live Gemini (`GEMINI_API_KEY`), live Resend (`RESEND_API_KEY`), and live Google OAuth (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`) external network calls remain unverified without external credentials (`test_gemini_live_structured_output` skipped).
+2. **Scheduled Deletion Purging:** Setting `pending_deletion` records `deletion_scheduled_for = now + 30 days`; automated background ARQ purge execution after 30 days is deferred to future scheduled-job implementation (immediate anonymization works synchronously via `immediate: true`).
+3. **Packaged Desktop E2E:** Electron packaged `.exe` interactive E2E was verified in M1 Cycle 2.2; M2 desktop regression coverage relies on `@atlas/desktop` Vitest unit tests, TypeScript typecheck, and production bundle compilation.
