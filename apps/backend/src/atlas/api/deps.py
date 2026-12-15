@@ -22,6 +22,7 @@ from atlas.db.session import get_db_session
 from atlas.email.base import EmailProvider
 from atlas.email.factory import create_email_provider
 from atlas.rbac.service import RBACService
+from atlas.users.service import UserService
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -84,6 +85,18 @@ def get_auth_service(
         settings=settings,
         email_provider=email_provider,
         google_client=google_client,
+    )
+
+
+def get_user_service(
+    db: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
+    email_provider: EmailProvider = Depends(get_email_provider),
+) -> UserService:
+    return UserService(
+        db=db,
+        settings=settings,
+        email_provider=email_provider,
     )
 
 
