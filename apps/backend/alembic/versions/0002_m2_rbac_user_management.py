@@ -347,6 +347,11 @@ def upgrade() -> None:
         sa.text("SELECT id, password_hash, is_active FROM users")
     ).fetchall()
     if existing_users:
+        users_table = sa.table(
+            "users",
+            sa.column("id", sa.Uuid(as_uuid=True)),
+            sa.column("account_status", sa.Text()),
+        )
         user_role_id = _role_uuid("USER")
         ur_rows = []
         cred_rows = []
@@ -357,11 +362,12 @@ def upgrade() -> None:
             is_active = bool(row[2])
             if not is_active:
                 bind.execute(
-                    sa.text(
-                        "UPDATE users SET account_status = 'deactivated' "
-                        "WHERE id = :uid AND account_status = 'active'"
-                    ),
-                    {"uid": uid},
+                    sa.update(users_table)
+                    .where(
+                        users_table.c.id == uid,
+                        users_table.c.account_status == "active",
+                    )
+                    .values(account_status="deactivated")
                 )
             ur_rows.append({"id": uuid.uuid4(), "user_id": uid, "role_id": user_role_id})
             cred_rows.append(

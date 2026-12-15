@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { FormEvent, Suspense, useEffect, useState } from "react";
+import { FormEvent, Suspense, useEffect, useRef, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { useAuth } from "@/lib/auth-context";
 import { dedupeOneShotAction } from "@/lib/auth-dedup";
@@ -19,6 +19,11 @@ function VerifyEmailInner() {
 
   const [resendEmail, setResendEmail] = useState(user?.email ?? "");
   const [resendStatus, setResendStatus] = useState<string | null>(null);
+
+  const accessTokenRef = useRef(accessToken);
+  const refreshUserDataRef = useRef(refreshUserData);
+  accessTokenRef.current = accessToken;
+  refreshUserDataRef.current = refreshUserData;
 
   useEffect(() => {
     if (user?.email && !resendEmail) {
@@ -37,8 +42,8 @@ function VerifyEmailInner() {
         if (!cancelled) {
           setStatus("done");
           setMessage(`Email ${verifiedUser.email} verified successfully.`);
-          if (accessToken) {
-            await refreshUserData(accessToken);
+          if (accessTokenRef.current) {
+            await refreshUserDataRef.current(accessTokenRef.current);
           }
         }
       })
@@ -51,7 +56,7 @@ function VerifyEmailInner() {
     return () => {
       cancelled = true;
     };
-  }, [accessToken, api, refreshUserData, tokenParam]);
+  }, [api, tokenParam]);
 
   const handleManualVerify = async (e: FormEvent) => {
     e.preventDefault();

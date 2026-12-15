@@ -628,6 +628,8 @@ class UserService:
             await self._guard_last_super_admin(target.id)
             target.is_active = False
             target.account_status = payload.account_status
+            target.failed_login_attempts = 0
+            target.locked_until = None
             if payload.account_status == "deactivated":
                 target.deactivated_at = now
             revoked = await self._revoke_all_user_sessions(

@@ -7,6 +7,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
+from urllib.parse import urlparse
 
 import sqlalchemy as sa
 from redis.asyncio import Redis
@@ -82,6 +83,18 @@ def _sort_roles(roles: list[str] | frozenset[str] | None) -> list[str]:
         key=lambda r: ROLE_RANK.get(RoleName(r), 0) if r in RoleName._value2member_map_ else 0,
         reverse=True,
     )
+
+
+def _safe_avatar_url(raw_url: str | None) -> str | None:
+    if not raw_url:
+        return None
+    cleaned = raw_url.strip()
+    if not cleaned or len(cleaned) > 512:
+        return None
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return None
+    return cleaned
 
 
 def user_to_profile(
@@ -828,7 +841,7 @@ class AuthService:
         if user_id is None:
             return
         user = await self._lock_user(user_id)
-        if user is None or not user.is_active or user.email_verified:
+        if user is None or not user.is_active or user.account_status != "active" or user.email_verified:
             return
 
         now = datetime.now(UTC)
@@ -870,7 +883,7 @@ class AuthService:
         if user_id is None:
             return
         user = await self._lock_user(user_id)
-        if user is None or not user.is_active:
+        if user is None or not user.is_active or user.account_status != "active":
             return
 
         now = datetime.now(UTC)
@@ -929,7 +942,7 @@ class AuthService:
         # Global lock order: Level 1 User FOR NO KEY UPDATE (coordinates with refresh/change_pw)
         # -> Level 3 PasswordResetToken FOR UPDATE.
         user = await self._lock_user(lookup_user_id)
-        if user is None or not user.is_active:
+        if user is None or not user.is_active or user.account_status != "active":
             raise NotFoundError(message="Account not available.", code="USER_NOT_FOUND")
 
         reset_row = await self._db.scalar(
@@ -998,7 +1011,7 @@ class AuthService:
 
         # Global lock order: Level 1 User FOR NO KEY UPDATE -> Level 3 UserSession FOR UPDATE
         locked_user = await self._lock_user(user.id)
-        if locked_user is None or not locked_user.is_active:
+        if locked_user is None or not locked_user.is_active or locked_user.account_status != "active":
             raise AuthenticationError(message="Account unavailable.", code="INVALID_TOKEN")
 
         current_session = await self._db.scalar(
@@ -1356,8 +1369,9 @@ class AuthService:
                 )
                 if not locked_existing.full_name and google_user.name:
                     locked_existing.full_name = google_user.name
-                if not locked_existing.avatar_url and google_user.picture:
-                    locked_existing.avatar_url = google_user.picture
+                safe_picture = _safe_avatar_url(google_user.picture)
+                if not locked_existing.avatar_url and safe_picture:
+                    locked_existing.avatar_url = safe_picture
 
                 session_row, token_pair = await self._issue_session_and_tokens(
                     user=locked_existing, auth_method="google", meta=meta
@@ -1396,7 +1410,7 @@ class AuthService:
                 email_verified_at=datetime.now(UTC),
                 password_hash=None,
                 full_name=google_user.name,
-                avatar_url=google_user.picture,
+                avatar_url=_safe_avatar_url(google_user.picture),
             )
             self._db.add(new_user)
             await self._db.flush()
@@ -1466,7 +1480,7 @@ class AuthService:
     ) -> None:
         # Global lock order: Level 1 User FOR NO KEY UPDATE -> Level 3 OAuthIdentity FOR UPDATE
         locked_user = await self._lock_user(user.id)
-        if locked_user is None or not locked_user.is_active:
+        if locked_user is None or not locked_user.is_active or locked_user.account_status != "active":
             raise AuthenticationError(message="Account unavailable.", code="INVALID_TOKEN")
 
         identities = (
