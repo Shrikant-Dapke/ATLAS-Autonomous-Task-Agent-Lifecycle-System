@@ -7,6 +7,8 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
 class RegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     email: EmailStr
     password: str = Field(min_length=10, max_length=128)
     full_name: str | None = Field(default=None, max_length=120)
@@ -14,6 +16,8 @@ class RegisterRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
     device_name: str | None = Field(default=None, max_length=120)
@@ -48,11 +52,15 @@ class ForgotPasswordRequest(BaseModel):
 
 
 class ResetPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     token: str = Field(min_length=10)
     new_password: str = Field(min_length=10, max_length=128)
 
 
 class ChangePasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     current_password: str | None = Field(default=None, max_length=128)
     new_password: str = Field(min_length=10, max_length=128)
 
@@ -67,7 +75,9 @@ class UserProfileResponse(BaseModel):
     full_name: str | None
     avatar_url: str | None
     is_active: bool
+    account_status: str = "active"
     has_password: bool
+    roles: list[str] = Field(default_factory=list)
     created_at: datetime
 
 

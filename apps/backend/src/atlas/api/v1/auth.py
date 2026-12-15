@@ -45,6 +45,8 @@ from atlas.auth.service import AuthService, user_to_profile
 from atlas.core.config import Settings
 from atlas.core.errors import AtlasError, build_error_payload
 from atlas.core.rate_limit import RateLimiter
+from atlas.rbac.dependencies import require_permissions
+from atlas.rbac.permissions import PermissionCode
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -294,7 +296,7 @@ async def logout_all(
 
 @router.get("/me", response_model=UserProfileResponse)
 async def me(auth: AuthContext = Depends(get_current_auth_context)) -> UserProfileResponse:
-    return user_to_profile(auth.user)
+    return user_to_profile(auth.user, roles=auth.roles)
 
 
 @router.post("/verify-email", response_model=UserProfileResponse)
@@ -418,7 +420,7 @@ async def change_password(
 
 @router.get("/sessions", response_model=list[SessionInfoResponse])
 async def list_sessions(
-    auth: AuthContext = Depends(get_current_auth_context),
+    auth: AuthContext = Depends(require_permissions(PermissionCode.SESSIONS_READ_OWN)),
     service: AuthService = Depends(get_auth_service),
 ) -> list[SessionInfoResponse]:
     return await service.list_sessions(user_id=auth.user.id, current_session_id=auth.session.id)
@@ -428,7 +430,7 @@ async def list_sessions(
 async def revoke_session(
     session_id: uuid.UUID,
     request: Request,
-    auth: AuthContext = Depends(get_current_auth_context),
+    auth: AuthContext = Depends(require_permissions(PermissionCode.SESSIONS_REVOKE_OWN)),
     service: AuthService = Depends(get_auth_service),
     settings: Settings = Depends(get_app_settings),
 ) -> MessageResponse:

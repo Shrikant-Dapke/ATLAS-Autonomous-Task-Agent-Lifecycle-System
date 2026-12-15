@@ -21,6 +21,7 @@ from atlas.db.redis import get_redis_client
 from atlas.db.session import get_db_session
 from atlas.email.base import EmailProvider
 from atlas.email.factory import create_email_provider
+from atlas.rbac.service import RBACService
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -29,6 +30,8 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 class AuthContext:
     user: User
     session: UserSession
+    roles: frozenset[str] = frozenset()
+    permissions: frozenset[str] = frozenset()
 
 
 def get_app_settings(request: Request) -> Settings:
@@ -192,10 +195,16 @@ async def _resolve_auth_context(
     user = await db.scalar(sa.select(User).where(User.id == claims.user_id))
     if user is None:
         raise AuthenticationError(message="User not found.", code="INVALID_TOKEN")
-    if not user.is_active:
+    if not user.is_active or user.account_status != "active":
         raise AuthorizationError(message="Account is disabled.", code="ACCOUNT_DISABLED")
 
-    return AuthContext(user=user, session=session_row)
+    roles, permissions = await RBACService.get_user_roles_and_permissions(db, user.id)
+    return AuthContext(
+        user=user,
+        session=session_row,
+        roles=roles,
+        permissions=permissions,
+    )
 
 
 async def get_current_auth_context(

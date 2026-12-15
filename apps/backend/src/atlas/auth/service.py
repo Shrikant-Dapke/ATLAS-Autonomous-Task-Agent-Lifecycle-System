@@ -59,6 +59,10 @@ from atlas.email.templates import (
     build_security_alert_email,
     build_verification_email,
 )
+from atlas.rbac.permissions import ROLE_RANK, RoleName
+from atlas.rbac.service import RBACService
+from atlas.users.events import SecurityEventRecorder
+from atlas.users.models import UserCredential, UserPreference
 
 logger = get_logger(__name__)
 
@@ -70,7 +74,19 @@ class RequestMetadata:
     device_name: str | None = None
 
 
-def user_to_profile(user: User) -> UserProfileResponse:
+def _sort_roles(roles: list[str] | frozenset[str] | None) -> list[str]:
+    if not roles:
+        return []
+    return sorted(
+        set(roles),
+        key=lambda r: ROLE_RANK.get(RoleName(r), 0) if r in RoleName._value2member_map_ else 0,
+        reverse=True,
+    )
+
+
+def user_to_profile(
+    user: User, *, roles: list[str] | frozenset[str] | None = None
+) -> UserProfileResponse:
     return UserProfileResponse(
         id=user.id,
         email=user.email,
@@ -79,7 +95,9 @@ def user_to_profile(user: User) -> UserProfileResponse:
         full_name=user.full_name,
         avatar_url=user.avatar_url,
         is_active=user.is_active,
+        account_status=user.account_status,
         has_password=user.password_hash is not None,
+        roles=_sort_roles(roles),
         created_at=user.created_at,
     )
 
@@ -168,6 +186,26 @@ class AuthService:
                         break
         return False
 
+    async def _upsert_password_credential(
+        self, user_id: uuid.UUID, updated_at: datetime | None
+    ) -> None:
+        cred = await self._db.scalar(
+            sa.select(UserCredential).where(UserCredential.user_id == user_id)
+        )
+        if cred is None:
+            self._db.add(
+                UserCredential(
+                    user_id=user_id,
+                    password_algorithm="argon2id",
+                    password_updated_at=updated_at,
+                    must_change_password=False,
+                )
+            )
+        else:
+            cred.password_algorithm = "argon2id"
+            cred.password_updated_at = updated_at
+            cred.must_change_password = False
+
     async def _issue_session_and_tokens(
         self,
         *,
@@ -175,6 +213,7 @@ class AuthService:
         auth_method: str,
         meta: RequestMetadata,
         family_id: uuid.UUID | None = None,
+        roles: list[str] | frozenset[str] | None = None,
     ) -> tuple[UserSession, TokenPairResponse]:
         now = datetime.now(UTC)
         raw_refresh = generate_opaque_token(32)
@@ -194,13 +233,17 @@ class AuthService:
         self._db.add(session_row)
         await self._db.flush()
 
+        resolved_roles = roles
+        if resolved_roles is None:
+            resolved_roles, _ = await RBACService.get_user_roles_and_permissions(self._db, user.id)
+
         access_token, expires_in = create_access_token(user.id, session_row.id, self._settings)
         return session_row, TokenPairResponse(
             access_token=access_token,
             refresh_token=raw_refresh,
             expires_in=expires_in,
             session_id=session_row.id,
-            user=user_to_profile(user),
+            user=user_to_profile(user, roles=resolved_roles),
         )
 
     async def _revoke_all_user_sessions(
@@ -243,21 +286,32 @@ class AuthService:
             full_name=full_name.strip() if full_name else None,
         )
         raw_verify_token = generate_opaque_token(32)
+        now = datetime.now(UTC)
         try:
             self._db.add(user)
             await self._db.flush()
+
+            assigned_roles = await RBACService.assign_default_user_role(self._db, user.id)
+            self._db.add(
+                UserCredential(
+                    user_id=user.id,
+                    password_algorithm="argon2id",
+                    password_updated_at=now,
+                )
+            )
+            self._db.add(UserPreference(user_id=user.id))
 
             verify_row = EmailVerificationToken(
                 user_id=user.id,
                 email=norm_email,
                 token_hash=hash_token(raw_verify_token),
-                expires_at=datetime.now(UTC)
+                expires_at=now
                 + timedelta(hours=self._settings.email_verification_token_expire_hours),
             )
             self._db.add(verify_row)
 
             session_row, token_pair = await self._issue_session_and_tokens(
-                user=user, auth_method=auth_method, meta=meta
+                user=user, auth_method=auth_method, meta=meta, roles=assigned_roles
             )
             await AuditService.record(
                 self._db,
@@ -265,6 +319,14 @@ class AuthService:
                 user_id=user.id,
                 resource_type="user_session",
                 resource_id=session_row.id,
+                ip_address=meta.ip_address,
+                user_agent=meta.user_agent,
+                metadata={"auth_method": auth_method},
+            )
+            await SecurityEventRecorder.record(
+                self._db,
+                user_id=user.id,
+                event_type="register",
                 ip_address=meta.ip_address,
                 user_agent=meta.user_agent,
                 metadata={"auth_method": auth_method},
@@ -332,7 +394,7 @@ class AuthService:
             )
 
         if not verify_password(password, user.password_hash):
-            if user.is_active:
+            if user.is_active and user.account_status == "active":
                 user.failed_login_attempts += 1
                 if user.failed_login_attempts >= self._settings.auth_max_failed_login_attempts:
                     user.locked_until = now + timedelta(
@@ -347,12 +409,29 @@ class AuthService:
                         user_agent=meta.user_agent,
                         metadata={"failed_attempts": user.failed_login_attempts},
                     )
+                    await SecurityEventRecorder.record(
+                        self._db,
+                        user_id=user.id,
+                        event_type="account_locked",
+                        severity="warning",
+                        ip_address=meta.ip_address,
+                        user_agent=meta.user_agent,
+                        metadata={"failed_attempts": user.failed_login_attempts},
+                    )
                 else:
                     await AuditService.record(
                         self._db,
                         "auth.login_failed",
                         user_id=user.id,
                         status="failure",
+                        ip_address=meta.ip_address,
+                        user_agent=meta.user_agent,
+                    )
+                    await SecurityEventRecorder.record(
+                        self._db,
+                        user_id=user.id,
+                        event_type="login_failed",
+                        severity="warning",
                         ip_address=meta.ip_address,
                         user_agent=meta.user_agent,
                     )
@@ -371,7 +450,21 @@ class AuthService:
                 message="Invalid email or password.", code="INVALID_CREDENTIALS"
             )
 
-        if not user.is_active:
+        if user.account_status == "deleted":
+            await AuditService.record(
+                self._db,
+                "auth.login_failed",
+                status="failure",
+                ip_address=meta.ip_address,
+                user_agent=meta.user_agent,
+                metadata={"reason": "deleted_account"},
+            )
+            await self._db.commit()
+            raise AuthenticationError(
+                message="Invalid email or password.", code="INVALID_CREDENTIALS"
+            )
+
+        if not user.is_active or user.account_status != "active":
             await AuditService.record(
                 self._db,
                 "auth.login_blocked_disabled",
@@ -379,6 +472,7 @@ class AuthService:
                 status="failure",
                 ip_address=meta.ip_address,
                 user_agent=meta.user_agent,
+                metadata={"account_status": user.account_status},
             )
             await self._db.commit()
             raise AuthorizationError(
@@ -399,6 +493,14 @@ class AuthService:
             user_id=user.id,
             resource_type="user_session",
             resource_id=session_row.id,
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+            metadata={"auth_method": auth_method},
+        )
+        await SecurityEventRecorder.record(
+            self._db,
+            user_id=user.id,
+            event_type="login_success",
             ip_address=meta.ip_address,
             user_agent=meta.user_agent,
             metadata={"auth_method": auth_method},
@@ -441,7 +543,7 @@ class AuthService:
         # Global lock order: Level 1 User FOR NO KEY UPDATE -> Level 2 PG family advisory lock
         # -> Level 3 UserSession FOR UPDATE.
         user = await self._lock_user(lookup_user_id)
-        if user is None or not user.is_active:
+        if user is None or not user.is_active or user.account_status != "active":
             raise AuthenticationError(message="Account unavailable.", code="INVALID_REFRESH_TOKEN")
 
         await self._acquire_family_lock(lookup_family_id)
@@ -475,6 +577,15 @@ class AuthService:
                 ip_address=meta.ip_address,
                 user_agent=meta.user_agent,
                 status="failure",
+                metadata={"family_id": str(session_row.family_id)},
+            )
+            await SecurityEventRecorder.record(
+                self._db,
+                user_id=user.id,
+                event_type="refresh_token_reuse",
+                severity="critical",
+                ip_address=meta.ip_address,
+                user_agent=meta.user_agent,
                 metadata={"family_id": str(session_row.family_id)},
             )
             await self._db.commit()
@@ -546,6 +657,14 @@ class AuthService:
             ip_address=meta.ip_address,
             user_agent=meta.user_agent,
         )
+        await SecurityEventRecorder.record(
+            self._db,
+            user_id=user_id,
+            event_type="logout",
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+            metadata={"session_id": str(session_id)},
+        )
         await self._db.commit()
 
     async def logout_all(self, *, user_id: uuid.UUID, meta: RequestMetadata) -> int:
@@ -555,6 +674,14 @@ class AuthService:
             self._db,
             "auth.logout_all",
             user_id=user_id,
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+            metadata={"revoked_sessions": revoked_count},
+        )
+        await SecurityEventRecorder.record(
+            self._db,
+            user_id=user_id,
+            event_type="logout_all",
             ip_address=meta.ip_address,
             user_agent=meta.user_agent,
             metadata={"revoked_sessions": revoked_count},
@@ -614,6 +741,14 @@ class AuthService:
             ip_address=meta.ip_address,
             user_agent=meta.user_agent,
         )
+        await SecurityEventRecorder.record(
+            self._db,
+            user_id=user_id,
+            event_type="session_revoked",
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+            metadata={"session_id": str(target_session_id)},
+        )
         await self._db.commit()
 
     async def verify_email(self, *, raw_token: str, meta: RequestMetadata) -> UserProfileResponse:
@@ -637,7 +772,7 @@ class AuthService:
         user = await self._lock_user(lookup_user_id)
         if user is None:
             raise NotFoundError(message="User not found.", code="USER_NOT_FOUND")
-        if not user.is_active:
+        if not user.is_active or user.account_status != "active":
             raise AuthorizationError(message="Account is disabled.", code="ACCOUNT_DISABLED")
 
         token_row = await self._db.scalar(
@@ -676,8 +811,16 @@ class AuthService:
             ip_address=meta.ip_address,
             user_agent=meta.user_agent,
         )
+        await SecurityEventRecorder.record(
+            self._db,
+            user_id=user.id,
+            event_type="email_verified",
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+        )
+        roles, _ = await RBACService.get_user_roles_and_permissions(self._db, user.id)
         await self._db.commit()
-        return user_to_profile(user)
+        return user_to_profile(user, roles=roles)
 
     async def resend_verification(self, *, email: str, meta: RequestMetadata) -> None:
         norm_email = normalize_email(email)
@@ -812,12 +955,22 @@ class AuthService:
         user.password_hash = hash_password(new_password)
         user.failed_login_attempts = 0
         user.locked_until = None
+        await self._upsert_password_credential(user.id, now)
         revoked = await self._revoke_all_user_sessions(user.id, "password_reset")
 
         await AuditService.record(
             self._db,
             "auth.password_reset_completed",
             user_id=user.id,
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+            metadata={"revoked_sessions": revoked},
+        )
+        await SecurityEventRecorder.record(
+            self._db,
+            user_id=user.id,
+            event_type="password_reset",
+            severity="warning",
             ip_address=meta.ip_address,
             user_agent=meta.user_agent,
             metadata={"revoked_sessions": revoked},
@@ -877,7 +1030,9 @@ class AuthService:
                     code="PASSWORD_UNCHANGED",
                 )
 
+        now = datetime.now(UTC)
         locked_user.password_hash = hash_password(new_password)
+        await self._upsert_password_credential(locked_user.id, now)
         revoked = await self._revoke_all_user_sessions(
             locked_user.id, "password_changed", exclude_session_id=current_session_id
         )
@@ -886,6 +1041,15 @@ class AuthService:
             self._db,
             "auth.password_changed",
             user_id=locked_user.id,
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+            metadata={"revoked_other_sessions": revoked},
+        )
+        await SecurityEventRecorder.record(
+            self._db,
+            user_id=locked_user.id,
+            event_type="password_changed",
+            severity="warning",
             ip_address=meta.ip_address,
             user_agent=meta.user_agent,
             metadata={"revoked_other_sessions": revoked},
@@ -1002,7 +1166,7 @@ class AuthService:
             newly_linked = False
             try:
                 user = await self._lock_user(link_user_id)
-                if user is None or not user.is_active:
+                if user is None or not user.is_active or user.account_status != "active":
                     raise NotFoundError(message="Target user not found.", code="USER_NOT_FOUND")
                 if link_session_id is not None:
                     link_session = await self._db.scalar(
@@ -1059,6 +1223,14 @@ class AuthService:
                         user_agent=meta.user_agent,
                         metadata={"provider": "google"},
                     )
+                    await SecurityEventRecorder.record(
+                        self._db,
+                        user_id=user.id,
+                        event_type="oauth_linked",
+                        ip_address=meta.ip_address,
+                        user_agent=meta.user_agent,
+                        metadata={"provider": "google"},
+                    )
                 session_row, token_pair = await self._issue_session_and_tokens(
                     user=user, auth_method="google", meta=meta
                 )
@@ -1083,7 +1255,7 @@ class AuthService:
             existing_identity_id, existing_identity_user_id = existing_identity_lookup
             # Global lock order: Level 1 User FOR NO KEY UPDATE -> Level 3 OAuthIdentity FOR UPDATE
             user = await self._lock_user(existing_identity_user_id)
-            if user is None or not user.is_active:
+            if user is None or not user.is_active or user.account_status != "active":
                 raise AuthorizationError(message="Account unavailable.", code="ACCOUNT_DISABLED")
 
             locked_identity = await self._db.scalar(
@@ -1114,6 +1286,14 @@ class AuthService:
                 ip_address=meta.ip_address,
                 user_agent=meta.user_agent,
                 metadata={"provider": "google"},
+            )
+            await SecurityEventRecorder.record(
+                self._db,
+                user_id=user.id,
+                event_type="login_success",
+                ip_address=meta.ip_address,
+                user_agent=meta.user_agent,
+                metadata={"auth_method": "google"},
             )
             await self._db.commit()
             return token_pair
@@ -1147,7 +1327,11 @@ class AuthService:
 
             try:
                 locked_existing = await self._lock_user(existing_user.id)
-                if locked_existing is None or not locked_existing.is_active:
+                if (
+                    locked_existing is None
+                    or not locked_existing.is_active
+                    or locked_existing.account_status != "active"
+                ):
                     raise AuthorizationError(
                         message="Account is disabled.", code="ACCOUNT_DISABLED"
                     )
@@ -1188,6 +1372,14 @@ class AuthService:
                     user_agent=meta.user_agent,
                     metadata={"provider": "google", "auto_linked_verified": True},
                 )
+                await SecurityEventRecorder.record(
+                    self._db,
+                    user_id=locked_existing.id,
+                    event_type="oauth_linked",
+                    ip_address=meta.ip_address,
+                    user_agent=meta.user_agent,
+                    metadata={"provider": "google", "auto_linked_verified": True},
+                )
                 await self._db.commit()
             except IntegrityError as exc:
                 await self._db.rollback()
@@ -1209,6 +1401,16 @@ class AuthService:
             self._db.add(new_user)
             await self._db.flush()
 
+            assigned_roles = await RBACService.assign_default_user_role(self._db, new_user.id)
+            self._db.add(
+                UserCredential(
+                    user_id=new_user.id,
+                    password_algorithm="argon2id",
+                    password_updated_at=None,
+                )
+            )
+            self._db.add(UserPreference(user_id=new_user.id))
+
             self._db.add(
                 OAuthIdentity(
                     user_id=new_user.id,
@@ -1220,7 +1422,7 @@ class AuthService:
                 )
             )
             session_row, token_pair = await self._issue_session_and_tokens(
-                user=new_user, auth_method="google", meta=meta
+                user=new_user, auth_method="google", meta=meta, roles=assigned_roles
             )
             await AuditService.record(
                 self._db,
@@ -1231,6 +1433,14 @@ class AuthService:
                 ip_address=meta.ip_address,
                 user_agent=meta.user_agent,
                 metadata={"provider": "google"},
+            )
+            await SecurityEventRecorder.record(
+                self._db,
+                user_id=new_user.id,
+                event_type="register",
+                ip_address=meta.ip_address,
+                user_agent=meta.user_agent,
+                metadata={"auth_method": "google"},
             )
             await self._db.commit()
         except IntegrityError as exc:
@@ -1284,6 +1494,15 @@ class AuthService:
             self._db,
             "auth.oauth_unlinked",
             user_id=locked_user.id,
+            ip_address=meta.ip_address,
+            user_agent=meta.user_agent,
+            metadata={"provider": provider},
+        )
+        await SecurityEventRecorder.record(
+            self._db,
+            user_id=locked_user.id,
+            event_type="oauth_unlinked",
+            severity="warning",
             ip_address=meta.ip_address,
             user_agent=meta.user_agent,
             metadata={"provider": provider},

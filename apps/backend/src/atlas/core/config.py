@@ -89,6 +89,9 @@ class Settings(BaseSettings):
     google_redirect_uri: str = "http://localhost:3000/auth/callback/google"
     oauth_state_ttl_seconds: int = Field(default=600, ge=60, le=3600)
 
+    # RBAC Bootstrap
+    bootstrap_super_admin_email: str = ""
+
     # LLM Providers
     llm_default_provider: Literal["gemini", "mock"] = "gemini"
     gemini_api_key: str = ""
