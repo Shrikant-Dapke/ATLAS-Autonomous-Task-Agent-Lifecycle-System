@@ -15,7 +15,10 @@ def utc_now() -> datetime:
 
 class User(Base):
     __tablename__ = "users"
-    __table_args__ = (sa.Index("idx_users_email", "email"),)
+    __table_args__ = (
+        sa.Index("idx_users_email", "email"),
+        sa.Index("idx_users_account_status", "account_status"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         sa.Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -32,6 +35,28 @@ class User(Base):
     avatar_url: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
     is_active: Mapped[bool] = mapped_column(
         sa.Boolean, nullable=False, default=True, server_default=sa.true()
+    )
+    account_status: Mapped[str] = mapped_column(
+        sa.Text, nullable=False, default="active", server_default="active"
+    )
+    bio: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
+    timezone: Mapped[str] = mapped_column(
+        sa.Text, nullable=False, default="UTC", server_default="UTC"
+    )
+    locale: Mapped[str] = mapped_column(
+        sa.Text, nullable=False, default="en-US", server_default="en-US"
+    )
+    deactivated_at: Mapped[datetime | None] = mapped_column(
+        sa.DateTime(timezone=True), nullable=True
+    )
+    deletion_requested_at: Mapped[datetime | None] = mapped_column(
+        sa.DateTime(timezone=True), nullable=True
+    )
+    deletion_scheduled_for: Mapped[datetime | None] = mapped_column(
+        sa.DateTime(timezone=True), nullable=True
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        sa.DateTime(timezone=True), nullable=True
     )
     failed_login_attempts: Mapped[int] = mapped_column(
         sa.Integer, nullable=False, default=0, server_default="0"
