@@ -3,9 +3,13 @@
 import re
 import uuid
 from collections.abc import AsyncIterator
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 import sqlalchemy as sa
+from alembic import command
+from alembic.config import Config
 from arq import create_pool
 from arq.worker import Worker
 from httpx import ASGITransport, AsyncClient
@@ -33,6 +37,16 @@ EXPECTED_M1_TABLES = {
     "audit_logs",
 }
 
+EXPECTED_M2_TABLES = {
+    "roles",
+    "permissions",
+    "role_permissions",
+    "user_roles",
+    "user_credentials",
+    "user_preferences",
+    "account_security_events",
+}
+
 
 @pytest.mark.integration
 @pytest.mark.asyncio
@@ -57,7 +71,21 @@ async def test_real_postgres_connectivity_m1_tables_and_pgvector() -> None:
                     )
                 )
             ).scalars().all()
-            assert EXPECTED_M1_TABLES.issubset(set(rows))
+            assert (EXPECTED_M1_TABLES | EXPECTED_M2_TABLES).issubset(set(rows))
+
+            alembic_ver = (
+                await conn.execute(sa.text("SELECT version_num FROM alembic_version"))
+            ).scalar_one()
+            assert alembic_ver == "0002_m2_rbac_user_management"
+
+            role_names = set(
+                (await conn.execute(sa.text("SELECT name FROM roles"))).scalars().all()
+            )
+            assert role_names == {"SUPER_ADMIN", "ADMIN", "USER"}
+            perm_count = (
+                await conn.execute(sa.text("SELECT count(*) FROM permissions"))
+            ).scalar_one()
+            assert perm_count == 20
 
             available = (
                 await conn.execute(
@@ -268,3 +296,119 @@ async def test_real_arq_worker_enqueue_and_execute_health_ping() -> None:
     finally:
         await pool.delete(queue_name, f"{queue_name}:health", f"arq:result:{job_id}")
         await pool.aclose()
+
+
+def _replace_db_name(db_url: str, new_db_name: str) -> str:
+    parts = urlsplit(db_url)
+    return urlunsplit((parts.scheme, parts.netloc, f"/{new_db_name}", parts.query, parts.fragment))
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_real_postgres_m1_to_m2_upgrade_and_clean_roundtrip() -> None:
+    import asyncio
+
+    settings = Settings()
+    temp_db_name = f"atlas_mig_{uuid.uuid4().hex[:10]}"
+    admin_url = _replace_db_name(settings.database_url, "postgres")
+    temp_url = _replace_db_name(settings.database_url, temp_db_name)
+
+    admin_engine = create_engine(admin_url)
+    backend_dir = Path(__file__).resolve().parents[2]
+    cfg = Config(str(backend_dir / "alembic.ini"))
+    cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", temp_url)
+
+    try:
+        async with admin_engine.connect() as conn:
+            autocommit_conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+            await autocommit_conn.execute(sa.text(f'CREATE DATABASE "{temp_db_name}"'))
+
+        # 1) Upgrade clean PostgreSQL DB to M1 and seed active + inactive M1 users
+        await asyncio.to_thread(command.upgrade, cfg, "0001_m1_foundation_auth")
+
+        temp_engine = create_engine(temp_url)
+        try:
+            active_id = uuid.uuid4()
+            inactive_id = uuid.uuid4()
+            async with temp_engine.begin() as conn:
+                await conn.execute(
+                    sa.text(
+                        "INSERT INTO users (id, email, email_verified, is_active) "
+                        "VALUES (:id, :email, true, :active)"
+                    ),
+                    [
+                        {"id": active_id, "email": "m1-active@example.com", "active": True},
+                        {"id": inactive_id, "email": "m1-inactive@example.com", "active": False},
+                    ],
+                )
+
+            # 2) Upgrade existing M1 PostgreSQL database to M2 head and verify backfill
+            await asyncio.to_thread(command.upgrade, cfg, "head")
+
+            async with temp_engine.connect() as conn:
+                rows = (
+                    await conn.execute(
+                        sa.text(
+                            "SELECT id, account_status, timezone, locale "
+                            "FROM users ORDER BY email"
+                        )
+                    )
+                ).all()
+                by_id = {r[0]: r for r in rows}
+                assert by_id[active_id][1] == "active"
+                assert by_id[active_id][2] == "UTC"
+                assert by_id[active_id][3] == "en-US"
+                assert by_id[inactive_id][1] == "deactivated"
+
+                role_count = (
+                    await conn.execute(
+                        sa.text(
+                            "SELECT count(*) FROM user_roles ur "
+                            "JOIN roles r ON r.id = ur.role_id "
+                            "WHERE r.name = 'USER'"
+                        )
+                    )
+                ).scalar_one()
+                assert role_count == 2
+                cred_count = (
+                    await conn.execute(sa.text("SELECT count(*) FROM user_credentials"))
+                ).scalar_one()
+                assert cred_count == 2
+                pref_count = (
+                    await conn.execute(sa.text("SELECT count(*) FROM user_preferences"))
+                ).scalar_one()
+                assert pref_count == 2
+
+            # 3) Downgrade M2 -> M1 -> base -> head on PostgreSQL
+            await asyncio.to_thread(command.downgrade, cfg, "0001_m1_foundation_auth")
+            await asyncio.to_thread(command.downgrade, cfg, "base")
+            await asyncio.to_thread(command.upgrade, cfg, "head")
+
+            async with temp_engine.connect() as conn:
+                tables = set(
+                    (
+                        await conn.execute(
+                            sa.text(
+                                "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                assert (EXPECTED_M1_TABLES | EXPECTED_M2_TABLES).issubset(tables)
+        finally:
+            await temp_engine.dispose()
+    finally:
+        async with admin_engine.connect() as conn:
+            autocommit_conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+            await autocommit_conn.execute(
+                sa.text(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                    "WHERE datname = :db AND pid <> pg_backend_pid()"
+                ),
+                {"db": temp_db_name},
+            )
+            await autocommit_conn.execute(sa.text(f'DROP DATABASE IF EXISTS "{temp_db_name}"'))
+        await admin_engine.dispose()
