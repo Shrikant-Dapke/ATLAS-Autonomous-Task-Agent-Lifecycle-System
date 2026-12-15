@@ -1,26 +1,31 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import type {
-  HealthResponse,
-  OAuthIdentityInfo,
-  ReadyResponse,
-  SessionInfo,
-  UserProfile,
-  WebAuthResponse,
-} from "@atlas/shared-types";
-import { AtlasApiClient, AtlasApiError } from "@/lib/api-client";
+import { FormEvent, useCallback, useEffect, useState } from "react";
+import type { HealthResponse, ReadyResponse } from "@atlas/shared-types";
+import { AppShell } from "@/components/AppShell";
+import { PasswordStrengthIndicator } from "@/components/PasswordStrengthIndicator";
+import { useAuth } from "@/lib/auth-context";
 import { isValidReadyResponse } from "@/lib/ready-guard";
-import {
-  dedupeSilentRefresh,
-  getSilentRefreshGeneration,
-  resetSilentRefreshCache,
-  SilentRefreshAbortedError,
-} from "@/lib/auth-dedup";
+import { hasPermission } from "@/lib/validation";
 
 export default function HomePage() {
-  const api = useMemo(() => new AtlasApiClient(), []);
+  const {
+    api,
+    accessToken,
+    user,
+    profile,
+    sessions,
+    identities,
+    isLoggingOut,
+    authNotice,
+    setAuthNotice,
+    login,
+    register,
+    logout,
+    refreshUserData,
+    startGoogleOAuth,
+  } = useAuth();
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [ready, setReady] = useState<ReadyResponse | null>(null);
@@ -31,15 +36,8 @@ export default function HomePage() {
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
 
-  // Web access token lives in memory only; refresh_token stays in backend HttpOnly cookie.
-  const [accessToken, setAccessToken] = useState<string | null>(null);
-  const [user, setUser] = useState<UserProfile | null>(null);
-  const [sessions, setSessions] = useState<SessionInfo[]>([]);
-  const [identities, setIdentities] = useState<OAuthIdentityInfo[]>([]);
-
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
-  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -62,80 +60,32 @@ export default function HomePage() {
     }
   }, [api]);
 
-  const loadAuthenticatedState = useCallback(
-    async (token: string) => {
-      const [me, sess, oauth] = await Promise.all([
-        api.me(token),
-        api.listSessions(token),
-        api.listOAuthIdentities(token),
-      ]);
-      setUser(me);
-      setSessions(sess);
-      setIdentities(oauth);
-    },
-    [api],
-  );
-
   useEffect(() => {
-    let cancelled = false;
-    const mountGen = getSilentRefreshGeneration();
-
     void checkBackend();
-    void dedupeSilentRefresh(() => api.refresh())
-      .then((pair) => {
-        if (cancelled || mountGen !== getSilentRefreshGeneration()) {
-          return;
-        }
-        setAccessToken(pair.access_token);
-        setUser(pair.user);
-        return loadAuthenticatedState(pair.access_token);
-      })
-      .catch((err: unknown) => {
-        if (cancelled || err instanceof SilentRefreshAbortedError) {
-          return;
-        }
-        if (mountGen === getSilentRefreshGeneration()) {
-          setAccessToken(null);
-          setUser(null);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [api, checkBackend, loadAuthenticatedState]);
-
-  const applySessionTokens = (pair: WebAuthResponse) => {
-    setAccessToken(pair.access_token);
-    setUser(pair.user);
-  };
+  }, [checkBackend]);
 
   const handleAuthSubmit = async (event: FormEvent) => {
     event.preventDefault();
     setErrorMessage(null);
     setStatusMessage(null);
-    resetSilentRefreshCache();
+    setAuthNotice(null);
     try {
-      const pair =
-        mode === "register"
-          ? await api.register({
-              email,
-              password,
-              full_name: fullName || undefined,
-              device_name: "Web Dashboard",
-            })
-          : await api.login({
-              email,
-              password,
-              device_name: "Web Dashboard",
-            });
-      applySessionTokens(pair);
-      await loadAuthenticatedState(pair.access_token);
-      setStatusMessage(
-        mode === "register"
-          ? "Registered. Check your email for verification instructions."
-          : "Signed in.",
-      );
+      if (mode === "register") {
+        await register({
+          email,
+          password,
+          full_name: fullName || undefined,
+          device_name: "Web Dashboard",
+        });
+        setStatusMessage("Registered. Check your email for verification instructions.");
+      } else {
+        await login({
+          email,
+          password,
+          device_name: "Web Dashboard",
+        });
+        setStatusMessage("Signed in.");
+      }
       setPassword("");
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Authentication failed");
@@ -145,54 +95,18 @@ export default function HomePage() {
   const handleGoogleLogin = async () => {
     setErrorMessage(null);
     try {
-      const res = await api.startGoogleOAuth(accessToken);
-      window.location.href = res.authorization_url;
+      await startGoogleOAuth();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Unable to start Google OAuth");
     }
   };
 
-  const handleLogout = async (allDevices = false) => {
-    if (!accessToken || isLoggingOut) return;
-    setIsLoggingOut(true);
+  const handleLogoutAll = async () => {
     setErrorMessage(null);
     setStatusMessage(null);
-    resetSilentRefreshCache();
-    let signoutError: string | null = null;
-    try {
-      if (allDevices) {
-        await api.logoutAll(accessToken);
-      } else {
-        await api.logout(accessToken);
-      }
-    } catch (err) {
-      // Only retry refresh once when logout fails with HTTP 401 (e.g. expired access token).
-      if (err instanceof AtlasApiError && err.status === 401) {
-        try {
-          const refreshed = await api.refresh();
-          if (allDevices) {
-            await api.logoutAll(refreshed.access_token);
-          } else {
-            await api.logout(refreshed.access_token);
-          }
-        } catch (retryErr) {
-          signoutError =
-            retryErr instanceof Error ? retryErr.message : "Sign out request failed";
-        }
-      } else {
-        signoutError = err instanceof Error ? err.message : "Sign out request failed";
-      }
-    } finally {
-      setIsLoggingOut(false);
-      setAccessToken(null);
-      setUser(null);
-      setSessions([]);
-      setIdentities([]);
-      if (signoutError) {
-        setErrorMessage(signoutError);
-      } else {
-        setStatusMessage(allDevices ? "Signed out of all devices." : "Signed out.");
-      }
+    const signoutError = await logout(true);
+    if (signoutError) {
+      setErrorMessage(signoutError);
     }
   };
 
@@ -201,7 +115,7 @@ export default function HomePage() {
     setErrorMessage(null);
     try {
       const res = await api.unlinkOAuthIdentity(accessToken, provider);
-      await loadAuthenticatedState(accessToken);
+      await refreshUserData(accessToken);
       setStatusMessage(res.message);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Failed to unlink OAuth identity");
@@ -213,7 +127,7 @@ export default function HomePage() {
     setErrorMessage(null);
     try {
       await api.revokeSession(accessToken, sessionId);
-      await loadAuthenticatedState(accessToken);
+      await refreshUserData(accessToken);
       setStatusMessage("Session revoked.");
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Failed to revoke session");
@@ -243,18 +157,21 @@ export default function HomePage() {
       setCurrentPassword("");
       setNewPassword("");
       setStatusMessage(res.message);
-      await loadAuthenticatedState(accessToken);
+      await refreshUserData(accessToken);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Password change failed");
     }
   };
 
+  const displayNotice = statusMessage ?? authNotice;
+  const canAccessAdmin = hasPermission(profile?.permissions, "users:list");
+
   return (
-    <main className="mx-auto max-w-4xl px-6 py-10 space-y-8">
+    <AppShell>
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-6">
         <div>
           <p className="text-xs font-semibold uppercase tracking-widest text-cyan-400">
-            ATLAS v0.1.0 · M1 Foundation
+            ATLAS v0.2.0 · M2 Authentication &amp; User Management
           </p>
           <h1 className="text-2xl font-semibold text-white">
             Autonomous Task &amp; Learning Agent System
@@ -297,9 +214,9 @@ export default function HomePage() {
         </div>
       </section>
 
-      {statusMessage && (
+      {displayNotice && (
         <div className="rounded-lg border border-emerald-700 bg-emerald-950/60 px-4 py-3 text-sm text-emerald-200">
-          {statusMessage}
+          {displayNotice}
         </div>
       )}
       {errorMessage && (
@@ -370,6 +287,7 @@ export default function HomePage() {
                 className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
                 placeholder="Minimum 10 characters with letters & numbers"
               />
+              {mode === "register" && <PasswordStrengthIndicator password={password} />}
             </div>
             <div className="flex flex-wrap items-center gap-3">
               <button
@@ -398,9 +316,19 @@ export default function HomePage() {
         <div className="space-y-6">
           <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-6 flex flex-wrap items-center justify-between gap-4">
             <div>
-              <h2 className="text-lg font-semibold text-white">
-                {user.full_name || user.email}
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg font-semibold text-white">
+                  {user.full_name || user.email}
+                </h2>
+                {user.roles.map((r) => (
+                  <span
+                    key={r}
+                    className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[11px] font-medium text-cyan-300"
+                  >
+                    {r}
+                  </span>
+                ))}
+              </div>
               <p className="text-sm text-slate-400">
                 {user.email} ·{" "}
                 {user.email_verified ? (
@@ -452,15 +380,7 @@ export default function HomePage() {
               <button
                 type="button"
                 disabled={isLoggingOut}
-                onClick={() => void handleLogout(false)}
-                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50"
-              >
-                Sign Out
-              </button>
-              <button
-                type="button"
-                disabled={isLoggingOut}
-                onClick={() => void handleLogout(true)}
+                onClick={() => void handleLogoutAll()}
                 className="rounded-lg border border-rose-700 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-950 disabled:opacity-50"
               >
                 Sign Out All Devices
@@ -468,8 +388,47 @@ export default function HomePage() {
             </div>
           </section>
 
+          <section className="grid gap-4 sm:grid-cols-3">
+            <Link
+              href="/profile"
+              className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 hover:border-cyan-500/50 transition-colors"
+            >
+              <h3 className="text-sm font-semibold text-white">User Profile</h3>
+              <p className="mt-1 text-xs text-slate-400">
+                Manage display name, bio, timezone, locale, and security events.
+              </p>
+            </Link>
+            <Link
+              href="/settings"
+              className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 hover:border-cyan-500/50 transition-colors"
+            >
+              <h3 className="text-sm font-semibold text-white">Account Settings</h3>
+              <p className="mt-1 text-xs text-slate-400">
+                Configure preferences, password security, or account deactivation.
+              </p>
+            </Link>
+            <Link
+              href={canAccessAdmin ? "/admin" : "/sessions"}
+              className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 hover:border-cyan-500/50 transition-colors"
+            >
+              <h3 className="text-sm font-semibold text-white">
+                {canAccessAdmin ? "Admin Console" : "Session Management"}
+              </h3>
+              <p className="mt-1 text-xs text-slate-400">
+                {canAccessAdmin
+                  ? "Manage users, account statuses, RBAC roles, and audit logs."
+                  : "Inspect and revoke active device sessions."}
+              </p>
+            </Link>
+          </section>
+
           <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-6 space-y-3">
-            <h3 className="text-sm font-semibold text-slate-200">Active &amp; Recent Sessions</h3>
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-200">Active &amp; Recent Sessions</h3>
+              <Link href="/sessions" className="text-xs text-cyan-400 hover:underline">
+                View all
+              </Link>
+            </div>
             <div className="space-y-2">
               {sessions.map((sess) => (
                 <div
@@ -538,6 +497,6 @@ export default function HomePage() {
           </section>
         </div>
       )}
-    </main>
+    </AppShell>
   );
 }

@@ -2,14 +2,14 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useMemo, useState } from "react";
-import { AtlasApiClient } from "@/lib/api-client";
+import { Suspense, useEffect, useState } from "react";
+import { useAuth } from "@/lib/auth-context";
 import { dedupeOneShotAction } from "@/lib/auth-dedup";
 
 function GoogleCallbackInner() {
   const searchParams = useSearchParams();
   const router = useRouter();
-  const api = useMemo(() => new AtlasApiClient(), []);
+  const { api, applyAuthResponse } = useAuth();
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -45,8 +45,9 @@ function GoogleCallbackInner() {
     void dedupeOneShotAction(`oauth:google:${code}:${state}`, () =>
       api.completeGoogleOAuth(code, state),
     )
-      .then(() => {
+      .then(async (pair) => {
         if (!cancelled) {
+          await applyAuthResponse(pair);
           router.replace("/");
         }
       })
@@ -59,7 +60,7 @@ function GoogleCallbackInner() {
     return () => {
       cancelled = true;
     };
-  }, [api, router, searchParams]);
+  }, [api, applyAuthResponse, router, searchParams]);
 
   return (
     <main className="mx-auto max-w-md px-6 py-16 space-y-4">

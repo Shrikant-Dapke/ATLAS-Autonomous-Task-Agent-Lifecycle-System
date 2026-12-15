@@ -276,7 +276,8 @@ export default function App() {
           <div>
             <p className="text-sm font-semibold text-white">{user.full_name || user.email}</p>
             <p className="text-xs text-slate-400">
-              {user.email} · {user.email_verified ? "Verified" : "Unverified"}
+              {user.email} · {user.email_verified ? "Verified" : "Unverified"} ·{" "}
+              {(user.roles && user.roles.length > 0 ? user.roles : ["USER"]).join(", ")}
             </p>
           </div>
           <div className="flex gap-2">

@@ -1,18 +1,31 @@
 import type {
+  AdminUpdateUserRolesRequest,
+  AdminUpdateUserStatusRequest,
+  AdminUserDetail,
   ApiErrorEnvelope,
   ChangePasswordRequest,
+  DeactivateAccountRequest,
+  DeleteAccountRequest,
   ForgotPasswordRequest,
   HealthResponse,
   LoginRequest,
   MessageResponse,
   OAuthIdentityInfo,
   OAuthStartResponse,
+  PaginatedAdminUsers,
+  PaginatedAuditLogs,
+  PaginatedSecurityEvents,
   ReadyResponse,
   RegisterRequest,
   ResendVerificationRequest,
   ResetPasswordRequest,
+  RoleSummary,
   SessionInfo,
+  UpdatePreferencesRequest,
+  UpdateProfileRequest,
+  UserPreferences,
   UserProfile,
+  UserProfileDetail,
   VerifyEmailRequest,
   WebAuthResponse,
 } from "@atlas/shared-types";
@@ -280,5 +293,164 @@ export class AtlasApiClient {
         accessToken,
       },
     );
+  }
+
+  // -------------------------------------------------------------------------
+  // M2 User Profile, Preferences, Security Events & Account Lifecycle
+  // -------------------------------------------------------------------------
+
+  getProfile(accessToken: string): Promise<UserProfileDetail> {
+    return this.request<UserProfileDetail>("/users/me", { accessToken });
+  }
+
+  updateProfile(accessToken: string, payload: UpdateProfileRequest): Promise<UserProfileDetail> {
+    return this.request<UserProfileDetail>("/users/me", {
+      method: "PATCH",
+      accessToken,
+      body: payload,
+    });
+  }
+
+  getPreferences(accessToken: string): Promise<UserPreferences> {
+    return this.request<UserPreferences>("/users/me/preferences", { accessToken });
+  }
+
+  updatePreferences(
+    accessToken: string,
+    payload: UpdatePreferencesRequest,
+  ): Promise<UserPreferences> {
+    return this.request<UserPreferences>("/users/me/preferences", {
+      method: "PATCH",
+      accessToken,
+      body: payload,
+    });
+  }
+
+  listSecurityEvents(
+    accessToken: string,
+    params: { limit?: number; offset?: number } = {},
+  ): Promise<PaginatedSecurityEvents> {
+    const qs = new URLSearchParams();
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request<PaginatedSecurityEvents>(`/users/me/security-events${suffix}`, {
+      accessToken,
+    });
+  }
+
+  deactivateAccount(
+    accessToken: string,
+    payload: DeactivateAccountRequest,
+  ): Promise<MessageResponse> {
+    return this.request<MessageResponse>("/users/me/deactivate", {
+      method: "POST",
+      accessToken,
+      body: payload,
+      includeCsrf: true,
+    });
+  }
+
+  deleteAccount(accessToken: string, payload: DeleteAccountRequest): Promise<MessageResponse> {
+    return this.request<MessageResponse>("/users/me/delete", {
+      method: "POST",
+      accessToken,
+      body: payload,
+      includeCsrf: true,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // M2 Administrative User & RBAC Management
+  // -------------------------------------------------------------------------
+
+  adminListUsers(
+    accessToken: string,
+    params: {
+      search?: string;
+      account_status?: string;
+      role?: string;
+      limit?: number;
+      offset?: number;
+    } = {},
+  ): Promise<PaginatedAdminUsers> {
+    const qs = new URLSearchParams();
+    if (params.search) qs.set("search", params.search);
+    if (params.account_status) qs.set("account_status", params.account_status);
+    if (params.role) qs.set("role", params.role);
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request<PaginatedAdminUsers>(`/admin/users${suffix}`, { accessToken });
+  }
+
+  adminGetUser(accessToken: string, userId: string): Promise<AdminUserDetail> {
+    return this.request<AdminUserDetail>(`/admin/users/${encodeURIComponent(userId)}`, {
+      accessToken,
+    });
+  }
+
+  adminUpdateUserStatus(
+    accessToken: string,
+    userId: string,
+    payload: AdminUpdateUserStatusRequest,
+  ): Promise<AdminUserDetail> {
+    return this.request<AdminUserDetail>(
+      `/admin/users/${encodeURIComponent(userId)}/status`,
+      {
+        method: "PATCH",
+        accessToken,
+        body: payload,
+      },
+    );
+  }
+
+  adminUpdateUserRoles(
+    accessToken: string,
+    userId: string,
+    payload: AdminUpdateUserRolesRequest,
+  ): Promise<AdminUserDetail> {
+    return this.request<AdminUserDetail>(
+      `/admin/users/${encodeURIComponent(userId)}/roles`,
+      {
+        method: "PUT",
+        accessToken,
+        body: payload,
+      },
+    );
+  }
+
+  adminRevokeUserSessions(accessToken: string, userId: string): Promise<MessageResponse> {
+    return this.request<MessageResponse>(
+      `/admin/users/${encodeURIComponent(userId)}/revoke-sessions`,
+      {
+        method: "POST",
+        accessToken,
+      },
+    );
+  }
+
+  adminDeleteUser(accessToken: string, userId: string): Promise<MessageResponse> {
+    return this.request<MessageResponse>(`/admin/users/${encodeURIComponent(userId)}`, {
+      method: "DELETE",
+      accessToken,
+    });
+  }
+
+  adminListRoles(accessToken: string): Promise<RoleSummary[]> {
+    return this.request<RoleSummary[]>("/admin/roles", { accessToken });
+  }
+
+  adminListAuditLogs(
+    accessToken: string,
+    params: { user_id?: string; action?: string; limit?: number; offset?: number } = {},
+  ): Promise<PaginatedAuditLogs> {
+    const qs = new URLSearchParams();
+    if (params.user_id) qs.set("user_id", params.user_id);
+    if (params.action) qs.set("action", params.action);
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request<PaginatedAuditLogs>(`/admin/audit-logs${suffix}`, { accessToken });
   }
 }
