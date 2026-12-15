@@ -7,6 +7,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import type {
@@ -53,6 +54,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // Access token lives strictly in React state (in-memory only); refresh_token stays in HttpOnly cookie.
   const [accessToken, setAccessToken] = useState<string | null>(null);
+  const accessTokenRef = useRef<string | null>(null);
+  accessTokenRef.current = accessToken;
   const [user, setUser] = useState<UserProfile | null>(null);
   const [profile, setProfile] = useState<UserProfileDetail | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
@@ -63,6 +66,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const clearAuthState = useCallback(() => {
     resetSilentRefreshCache();
+    accessTokenRef.current = null;
     setAccessToken(null);
     setUser(null);
     setProfile(null);
@@ -72,7 +76,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refreshUserData = useCallback(
     async (tokenOverride?: string | null) => {
-      const token = tokenOverride ?? accessToken;
+      const token = tokenOverride ?? accessTokenRef.current;
       if (!token) return;
       const [detail, sess, oauth] = await Promise.all([
         api.getProfile(token),
@@ -96,11 +100,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSessions(sess);
       setIdentities(oauth);
     },
-    [accessToken, api],
+    [api],
   );
 
   const applyAuthResponse = useCallback(
     async (pair: WebAuthResponse) => {
+      accessTokenRef.current = pair.access_token;
       setAccessToken(pair.access_token);
       setUser(pair.user);
       await refreshUserData(pair.access_token);
@@ -117,6 +122,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (cancelled || mountGen !== getSilentRefreshGeneration()) {
           return;
         }
+        accessTokenRef.current = pair.access_token;
         setAccessToken(pair.access_token);
         setUser(pair.user);
         await refreshUserData(pair.access_token);
@@ -126,6 +132,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return;
         }
         if (mountGen === getSilentRefreshGeneration()) {
+          accessTokenRef.current = null;
           setAccessToken(null);
           setUser(null);
           setProfile(null);
@@ -194,6 +201,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       } finally {
         setIsLoggingOut(false);
+        accessTokenRef.current = null;
         setAccessToken(null);
         setUser(null);
         setProfile(null);
