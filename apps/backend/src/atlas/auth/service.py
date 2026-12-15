@@ -841,7 +841,12 @@ class AuthService:
         if user_id is None:
             return
         user = await self._lock_user(user_id)
-        if user is None or not user.is_active or user.account_status != "active" or user.email_verified:
+        if (
+            user is None
+            or not user.is_active
+            or user.account_status != "active"
+            or user.email_verified
+        ):
             return
 
         now = datetime.now(UTC)
@@ -1011,7 +1016,11 @@ class AuthService:
 
         # Global lock order: Level 1 User FOR NO KEY UPDATE -> Level 3 UserSession FOR UPDATE
         locked_user = await self._lock_user(user.id)
-        if locked_user is None or not locked_user.is_active or locked_user.account_status != "active":
+        if (
+            locked_user is None
+            or not locked_user.is_active
+            or locked_user.account_status != "active"
+        ):
             raise AuthenticationError(message="Account unavailable.", code="INVALID_TOKEN")
 
         current_session = await self._db.scalar(
@@ -1480,7 +1489,11 @@ class AuthService:
     ) -> None:
         # Global lock order: Level 1 User FOR NO KEY UPDATE -> Level 3 OAuthIdentity FOR UPDATE
         locked_user = await self._lock_user(user.id)
-        if locked_user is None or not locked_user.is_active or locked_user.account_status != "active":
+        if (
+            locked_user is None
+            or not locked_user.is_active
+            or locked_user.account_status != "active"
+        ):
             raise AuthenticationError(message="Account unavailable.", code="INVALID_TOKEN")
 
         identities = (

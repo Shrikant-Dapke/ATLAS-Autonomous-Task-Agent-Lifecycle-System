@@ -1,6 +1,6 @@
 # ATLAS M1 — Foundation Architecture & Verification Specification
 
-**Status:** M1 ON HOLD — Remediation Cycle 2.2 Complete Pending Final Independent Adversarial Audit (Live Docker PostgreSQL 17 + pgvector, Redis + ARQ, 10 PostgreSQL concurrency/deterministic barrier tests, Playwright Chromium `next dev`/`next start` E2E, and packaged Windows Electron `.exe` E2E verified; live external Gemini/Resend/Google API calls outstanding pending credentials)
+**Status:** M1 Remediated & Superseded by [M2 — Authentication & User Management](m2-auth-user-management.md) (M1 Cycle 2.2 live Docker PG/Redis, Playwright Chromium E2E, and packaged Electron `.exe` E2E verified on 2026-12-14; M1 security remediations applied on 2026-12-15 alongside M2)
 **Primary Reference:** [ATLAS_TECHNICAL_BLUEPRINT.md](../ATLAS_TECHNICAL_BLUEPRINT.md)
 
 ## 1. M1 Scope & Architectural Decisions
@@ -115,4 +115,9 @@ Latest Cycle 2.2 verification (2026-12-14, with Docker Desktop + WSL2 running):
 - **Skipped & Outstanding External API Verification:**
   - `test_gemini_live_structured_output` was **skipped** because `GEMINI_API_KEY` is unset; live Gemini structured output remains unverified until credentials are supplied.
   - Live `ResendEmailProvider` delivery and live Google OAuth browser sign-in remain unverified externally until `RESEND_API_KEY`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET` are configured.
-- **Milestone Status:** **M1 remains on HOLD** pending final independent adversarial audit across Cycle 2.2 commits.
+- **Milestone Status:** **M1 Remediated (2026-12-15)** — High/medium findings remediated during Milestone 2 startup:
+  - Fixed unauthenticated account-status enumeration in `AuthService.login` (constant-path password check precedes `is_active` / `account_status` check; wrong-password probes return `401 INVALID_CREDENTIALS`, deleted accounts return `401 INVALID_CREDENTIALS`).
+  - Added Level 1 user row locks (`_lock_user`) in `resend_verification` and `forgot_password`, plus active-status and email-match guards in `verify_email`.
+  - Added `RequestIDMiddleware` character/length validation (`^[A-Za-z0-9._-]{1,64}$`), `SecurityHeadersMiddleware` (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, and `Cache-Control: no-store` / `Pragma: no-cache` on `/api/v1/auth`, `/api/v1/users`, `/api/v1/admin`), `/ready` error detail sanitization (`"unavailable"`) in `staging`/`production`, and expanded structlog `SENSITIVE_KEYS` redaction.
+  - Updated `apps/web/src/app/auth/callback/google/page.tsx` to invoke `/api/v1/auth/oauth/google/callback?error=...` on provider denial/cancellation so the `atlas_oauth_state` `HttpOnly` cookie is cleared.
+  - See [m2-auth-user-management.md](m2-auth-user-management.md) for current M2 verification status and Docker/external-credential test scope.

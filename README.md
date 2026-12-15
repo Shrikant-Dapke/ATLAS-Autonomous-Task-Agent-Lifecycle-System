@@ -2,7 +2,7 @@
 
 ATLAS is a hybrid autonomous AI agent platform built as a **Modular Monolith + Execution Workers** with a custom orchestration runtime, persistent DAG workflows, adaptive autonomy policies, and hybrid local/cloud execution.
 
-See [docs/ATLAS_TECHNICAL_BLUEPRINT.md](docs/ATLAS_TECHNICAL_BLUEPRINT.md) for the complete architecture specification and [docs/architecture/m1-foundation.md](docs/architecture/m1-foundation.md) for Milestone 1 details.
+See [docs/ATLAS_TECHNICAL_BLUEPRINT.md](docs/ATLAS_TECHNICAL_BLUEPRINT.md) for the complete architecture specification, [docs/architecture/m1-foundation.md](docs/architecture/m1-foundation.md) for Milestone 1, and [docs/architecture/m2-auth-user-management.md](docs/architecture/m2-auth-user-management.md) for Milestone 2 (Authentication, RBAC & User Management).
 
 ## Prerequisites
 
@@ -10,7 +10,7 @@ See [docs/ATLAS_TECHNICAL_BLUEPRINT.md](docs/ATLAS_TECHNICAL_BLUEPRINT.md) for t
 - **Python 3.13** and **`uv`** (`0.13+`)
 - **Node.js 22/24+** and **`pnpm`** (`11+`)
 
-## Quick Start (M1 — Foundation)
+## Quick Start (M2 — Auth, RBAC & User Management)
 
 1. **Configure environment variables:**
    Copy `.env.example` to `.env` and fill in secrets (`JWT_SECRET_KEY`, optional `GEMINI_API_KEY`, `RESEND_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`).
@@ -27,12 +27,18 @@ See [docs/ATLAS_TECHNICAL_BLUEPRINT.md](docs/ATLAS_TECHNICAL_BLUEPRINT.md) for t
    uv run --directory apps/backend alembic upgrade head
    ```
 
-4. **Start the FastAPI backend (`:8000`):**
+4. **Optional — Promote an initial `SUPER_ADMIN` user out-of-band:**
+   *(After registering the account via `/api/v1/auth/register` or `/register`.)*
+   ```powershell
+   uv run --directory apps/backend python -m atlas.rbac.bootstrap --email admin@example.com --role SUPER_ADMIN
+   ```
+
+5. **Start the FastAPI backend (`:8000`):**
    ```powershell
    uv run --directory apps/backend uvicorn atlas.main:app --reload --port 8000
    ```
 
-5. **Install JS/TS dependencies & start Web (`:3000`) or Desktop:**
+6. **Install JS/TS dependencies & start Web (`:3000`) or Desktop:**
    ```powershell
    pnpm install
    pnpm --filter @atlas/web dev
@@ -44,12 +50,14 @@ See [docs/ATLAS_TECHNICAL_BLUEPRINT.md](docs/ATLAS_TECHNICAL_BLUEPRINT.md) for t
 
 ```powershell
 # Backend lint, schema parity & tests
-uv run --directory apps/backend alembic check
 uv run --directory apps/backend ruff check src tests
-uv run --directory apps/backend pytest -v
+uv run --directory apps/backend alembic check        # Requires running PostgreSQL
+uv run --directory apps/backend pytest -v            # Full suite (requires PG + Redis for integration tests)
+uv run --directory apps/backend pytest -v -m "not integration"
+uv run --directory apps/backend pytest -v tests/integration/test_migrations.py
 
 # Shared types, Web, and Desktop tests & builds
-pnpm --filter @atlas/shared-types typecheck
+pnpm -r typecheck
 pnpm --filter @atlas/web test
 pnpm --filter @atlas/web build
 pnpm --filter @atlas/desktop test
