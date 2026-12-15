@@ -258,6 +258,19 @@ def clear_oauth_state_cookie(response: Response, settings: Settings) -> None:
     )
 
 
+def enforce_csrf_if_cookie_present(request: Request, settings: Settings) -> None:
+    """Enforce double-submit CSRF header when browser auth/CSRF cookies are present."""
+    has_refresh_cookie = bool(request.cookies.get(settings.refresh_cookie_name))
+    csrf_cookie = request.cookies.get(settings.csrf_cookie_name)
+    if not has_refresh_cookie and not csrf_cookie:
+        return
+    csrf_header = request.headers.get("X-CSRF-Token")
+    if not csrf_cookie or not csrf_header or not hmac.compare_digest(csrf_cookie, csrf_header):
+        raise AuthorizationError(
+            message="Invalid or missing CSRF token", code="CSRF_VALIDATION_FAILED"
+        )
+
+
 def extract_web_refresh_cookie_with_csrf_check(
     request: Request, settings: Settings
 ) -> str:

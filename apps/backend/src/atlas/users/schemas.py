@@ -11,7 +11,10 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from atlas.rbac.permissions import RoleName
 
-_VALID_TIMEZONES = available_timezones() | {"UTC"}
+_SYSTEM_TIMEZONES = available_timezones()
+_IANA_REGION_RE = re.compile(
+    r"^(?:UTC|GMT|(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc)/[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)?)$"
+)
 _LOCALE_RE = re.compile(r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$")
 
 
@@ -51,7 +54,10 @@ class UpdateProfileRequest(BaseModel):
         if value is None:
             return None
         cleaned = value.strip()
-        if cleaned not in _VALID_TIMEZONES:
+        if len(_SYSTEM_TIMEZONES) > 1:
+            if cleaned not in (_SYSTEM_TIMEZONES | {"UTC"}):
+                raise ValueError("Invalid IANA timezone identifier.")
+        elif not _IANA_REGION_RE.fullmatch(cleaned):
             raise ValueError("Invalid IANA timezone identifier.")
         return cleaned
 

@@ -176,4 +176,61 @@ describe("AtlasApiClient", () => {
     expect(health.status).toBe("ok");
     expect(seenThis).toBeUndefined();
   });
+
+  it("supports M2 user profile, preferences, CSRF-protected deactivation/deletion, and admin endpoints", async () => {
+    const requests: Array<{ url: string; method: string; headers: Record<string, string> }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      requests.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        headers: (init?.headers as Record<string, string>) ?? {},
+      });
+      if (String(input).includes("/auth/oauth/google/callback?error=")) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: "OAUTH_PROVIDER_ERROR",
+              message: "Google OAuth sign-in was cancelled or denied.",
+              request_id: "req-1",
+              details: {},
+            },
+          }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (String(input).includes("/admin/users?")) {
+        return new Response(
+          JSON.stringify({ items: [], total: 0, limit: 25, offset: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ message: "ok" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    const client = new AtlasApiClient(
+      "http://localhost:8000/api/v1",
+      mockFetch,
+      () => "atlas_csrf_token=csrf-m2",
+    );
+
+    await client.updateProfile("tok-1", { full_name: "Grace Hopper", timezone: "UTC" });
+    await client.deactivateAccount("tok-1", { password: "StrongPassword1" });
+    await client.deleteAccount("tok-1", {
+      password: "StrongPassword1",
+      confirmation: "DELETE MY ACCOUNT",
+      immediate: false,
+    });
+    await client.adminListUsers("tok-1", { search: "grace", role: "USER" });
+    const oauthErrMsg = await client.reportGoogleOAuthError("access_denied");
+
+    expect(requests[0].method).toBe("PATCH");
+    expect(requests[0].url).toBe("http://localhost:8000/api/v1/users/me");
+    expect(requests[1].headers["X-CSRF-Token"]).toBe("csrf-m2");
+    expect(requests[2].headers["X-CSRF-Token"]).toBe("csrf-m2");
+    expect(requests[3].url).toContain("/admin/users?search=grace&role=USER");
+    expect(oauthErrMsg).toBe("Google OAuth sign-in was cancelled or denied.");
+  });
 });

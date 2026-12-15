@@ -16,7 +16,7 @@ from atlas.auth.schemas import MessageResponse, SessionInfoResponse
 from atlas.auth.security import (
     clear_auth_cookies,
     clear_oauth_state_cookie,
-    extract_web_refresh_cookie_with_csrf_check,
+    enforce_csrf_if_cookie_present,
 )
 from atlas.auth.service import AuthService
 from atlas.core.config import Settings
@@ -127,8 +127,7 @@ async def deactivate_my_account(
         settings.rate_limit_auth_requests,
         settings.rate_limit_auth_window_seconds,
     )
-    if request.cookies.get(settings.refresh_cookie_name):
-        extract_web_refresh_cookie_with_csrf_check(request, settings)
+    enforce_csrf_if_cookie_present(request, settings)
 
     await service.deactivate_account(user_id=auth.user.id, payload=payload, meta=meta)
     clear_auth_cookies(response, settings)
@@ -152,8 +151,7 @@ async def delete_my_account(
         settings.rate_limit_auth_requests,
         settings.rate_limit_auth_window_seconds,
     )
-    if request.cookies.get(settings.refresh_cookie_name):
-        extract_web_refresh_cookie_with_csrf_check(request, settings)
+    enforce_csrf_if_cookie_present(request, settings)
 
     result_status = await service.delete_account(user_id=auth.user.id, payload=payload, meta=meta)
     clear_auth_cookies(response, settings)

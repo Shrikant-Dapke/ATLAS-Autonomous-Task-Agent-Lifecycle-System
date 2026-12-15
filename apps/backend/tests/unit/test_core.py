@@ -114,3 +114,63 @@ async def test_cors_explicit_allowlist_and_redis_socket_timeouts() -> None:
         assert pool_kwargs.get("socket_timeout") == 2.0
     finally:
         await close_redis()
+
+
+@pytest.mark.asyncio
+async def test_request_id_sanitization_security_headers_and_ready_redaction() -> None:
+    from atlas.core.config import Settings
+    from atlas.main import create_app
+
+    cfg = Settings(
+        app_env="production",
+        app_debug=False,
+        jwt_secret_key="prod-secret-key-with-high-entropy-0123456789abcdef",
+        rate_limit_enabled=True,
+        rate_limit_hmac_key="prod-hmac-secret-key-with-entropy-0123456789",
+        cookie_secure=True,
+        cors_origins=["https://app.atlas.example.com"],
+        frontend_url="https://app.atlas.example.com",
+        email_provider="mock",
+    )
+    app = create_app(cfg)
+    app.state.settings = cfg
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # Malicious/oversized X-Request-ID is replaced by a fresh UUID
+        bad_id = "bad\r\nid-" + ("x" * 100)
+        res = await client.get("/api/v1/health", headers={"X-Request-ID": bad_id})
+        assert res.status_code == 200
+        assert res.headers["X-Request-ID"] != bad_id
+        assert res.headers["X-Content-Type-Options"] == "nosniff"
+        assert res.headers["X-Frame-Options"] == "DENY"
+        assert res.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
+        assert "Cache-Control" not in res.headers
+
+        # Auth/user endpoints enforce Cache-Control: no-store and Pragma: no-cache
+        auth_res = await client.get("/api/v1/auth/me")
+        assert auth_res.status_code == 401
+        assert auth_res.headers["Cache-Control"] == "no-store"
+        assert auth_res.headers["Pragma"] == "no-cache"
+
+        # /ready in production sanitizes underlying DB/Redis error details
+        ready_res = await client.get("/api/v1/ready")
+        assert ready_res.status_code == 503
+        ready_body = ready_res.json()
+        assert ready_body["components"]["database"]["detail"] == "unavailable"
+        assert ready_body["components"]["redis"]["detail"] == "unavailable"
+
+    # Expanded log redaction keys
+    redacted = redact_sensitive_fields(
+        None,
+        "info",
+        {
+            "oauth_state": "secret-state",
+            "atlas_refresh_token": "tok",
+            "rate_limit_hmac_key": "hmac-secret",
+            "x-atlas-desktop-client": "electron-ipc",
+        },
+    )
+    assert redacted["oauth_state"] == "[REDACTED]"
+    assert redacted["atlas_refresh_token"] == "[REDACTED]"
+    assert redacted["rate_limit_hmac_key"] == "[REDACTED]"
+    assert redacted["x-atlas-desktop-client"] == "[REDACTED]"
