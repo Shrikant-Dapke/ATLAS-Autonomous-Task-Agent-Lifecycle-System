@@ -475,9 +475,7 @@ async def test_tasks_api_cancellation_propagation_and_retry_budget(
         return SandboxResult(
             exit_code=1,
             stdout="",
-            stderr="boom",
-            error_code="SANDBOX_RUNTIME_ERROR",
-            error_message="Simulated script failure",
+            stderr="Simulated script failure",
         )
 
     fake_sbx = FakeSandboxDriver(test_settings, handler=_fail_sandbox)
@@ -1054,9 +1052,7 @@ async def test_m4_orchestration_hardening_r1_through_r6(
                     return SandboxResult(
                         exit_code=1,
                         stdout="",
-                        stderr="simulated failure",
-                        error_code="SANDBOX_RUNTIME_ERROR",
-                        error_message="Simulated Python failure",
+                        stderr="Simulated Python failure",
                     )
                 return SandboxResult(exit_code=0, stdout="ok\n", stderr="")
             return SandboxResult(
@@ -1575,3 +1571,296 @@ async def test_m4_orchestration_hardening_r1_through_r6(
     )
     assert retry_att.status_code == 403
     assert retry_att.json()["error"]["code"] == "RESOURCE_ACCESS_DENIED"
+
+
+@pytest.mark.asyncio
+async def test_m4_advance_task_n1_post_submit_cancel_and_expiry_no_orphan_execution(
+    app_client: AsyncClient,
+    test_engine: AsyncEngine,
+    fake_redis: Any,
+    test_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """N1 regression: concurrent cancel/expiry between submit and Tx 3 leaves zero orphans."""
+    from atlas.execution.models import Execution
+    from atlas.execution.service import ExecutionRuntimeService
+    from atlas.tasks.models import Task, TaskPlan
+
+    _, owner_hdr = await _register_desktop_user(app_client, "n1-race@example.com")
+
+    def _sandbox_handler(spec: Any) -> SandboxResult:
+        cmd_str = " ".join(spec.command)
+        if "python_runner.py" in cmd_str:
+            mode = ""
+            if spec.stdin_data:
+                try:
+                    mode = json.loads(spec.stdin_data.decode("utf-8")).get("mode", "")
+                except Exception:
+                    mode = ""
+            if mode == "python.execute":
+                return SandboxResult(exit_code=0, stdout="ok\n", stderr="")
+            return SandboxResult(
+                exit_code=0,
+                stdout="",
+                stderr="",
+                structured_result={
+                    "row_count": 1,
+                    "column_count": 1,
+                    "columns": ["a"],
+                    "null_counts": {"a": 0},
+                    "numeric_summary": {"a": {"min": 1, "max": 1}},
+                    "artifacts": [],
+                },
+            )
+        return SandboxResult(exit_code=0, stdout="terminal-ok\n", stderr="")
+
+    fake_sbx = FakeSandboxDriver(test_settings, handler=_sandbox_handler)
+    bridge_mgr = BridgeConnectionManager()
+    tool_registry = ToolRegistry(sandbox_driver=fake_sbx, bridge_manager=bridge_mgr)
+    artifact_store = ArtifactStore(
+        test_settings.artifacts_dir, max_bytes=test_settings.artifact_max_bytes
+    )
+
+    intent = ExtractedIntent(
+        goal_summary="Run deterministic N1 concurrency tests",
+        task_category="coding",
+        required_capabilities=["script_execution", "csv_processing"],
+        recommended_agent_slug="developer",
+        preferred_location="remote",
+        requires_workspace=False,
+        complexity="moderate",
+    )
+    single_csv = LLMProposedExecutionPlan(
+        summary="Single CSV step",
+        verification_strategy="CSV analyzed",
+        steps=[
+            LLMProposedPlanStep(
+                step_key="csv-step",
+                title="Analyze CSV",
+                description="Analyze CSV dataset.",
+                agent_slug="data-analyst",
+                tool_name="data.csv_analyze",
+                dependencies=[],
+                arguments_json=json.dumps({"csv_content": "a\n1\n"}),
+                expected_output="stats",
+                verification_criteria="row_count == 1",
+            )
+        ],
+    )
+    parallel_plan = LLMProposedExecutionPlan(
+        summary="Parallel approval and CSV step",
+        verification_strategy="Both branches run",
+        steps=[
+            LLMProposedPlanStep(
+                step_key="a-par-term",
+                title="Terminal Approval",
+                description="High-risk terminal check.",
+                agent_slug="developer",
+                tool_name="terminal.execute",
+                dependencies=[],
+                arguments_json=json.dumps({"command": "echo hi"}),
+                expected_output="hi",
+                verification_criteria="exit_code == 0",
+            ),
+            LLMProposedPlanStep(
+                step_key="b-par-csv",
+                title="Parallel CSV",
+                description="Low-risk CSV check.",
+                agent_slug="data-analyst",
+                tool_name="data.csv_analyze",
+                dependencies=[],
+                arguments_json=json.dumps({"csv_content": "a\n1\n"}),
+                expected_output="stats",
+                verification_criteria="row_count == 1",
+            ),
+        ],
+    )
+
+    prov_reg = ProviderRegistry()
+    prov_reg.register(
+        _ScriptedPlannerProvider(
+            [
+                intent,
+                single_csv,
+                intent,
+                parallel_plan,
+                intent,
+                single_csv,
+            ]
+        )
+    )
+    app_inst = app_client._transport.app  # type: ignore[attr-defined]
+    app_inst.state.bridge_manager = bridge_mgr
+    app_inst.state.tool_registry = tool_registry
+    app_inst.state.artifact_store = artifact_store
+    app_inst.state.provider_registry = prov_reg
+    factory = create_session_factory(test_engine)
+
+    worker_ctx: dict[str, Any] = {
+        "settings": test_settings,
+        "session_factory": factory,
+        "redis": fake_redis,
+        "bridge_manager": bridge_mgr,
+        "tool_registry": tool_registry,
+        "artifact_store": artifact_store,
+    }
+    enqueued_ids: list[uuid.UUID] = []
+
+    async def _recording_enqueue(exec_id: uuid.UUID) -> None:
+        enqueued_ids.append(exec_id)
+
+    app_inst.state.enqueue_execution = _recording_enqueue
+
+    # 1. Race: concurrent POST /cancel right after submit_execution commits, before Tx 3 locks Task
+    t_cancel_id = (
+        await app_client.post(
+            "/api/v1/tasks",
+            headers=owner_hdr,
+            json={
+                "objective": "Cancel between submit and Tx 3",
+                "autonomy_level": "autonomous",
+                "execution_preferences": {"provider": "mock"},
+            },
+        )
+    ).json()["id"]
+    assert (
+        await app_client.post(f"/api/v1/tasks/{t_cancel_id}/plan", headers=owner_hdr)
+    ).status_code == 200
+
+    orig_submit = ExecutionRuntimeService.submit_execution
+    created_cancel_exec_id: list[uuid.UUID] = []
+
+    async def _submit_then_cancel(*args: Any, **kwargs: Any) -> Any:
+        execution = await orig_submit(*args, **kwargs)
+        created_cancel_exec_id.append(execution.id)
+        cancel_res = await app_client.post(
+            f"/api/v1/tasks/{t_cancel_id}/cancel",
+            headers=owner_hdr,
+            json={"reason": "concurrent user cancel"},
+        )
+        assert cancel_res.status_code == 200
+        return execution
+
+    monkeypatch.setattr(ExecutionRuntimeService, "submit_execution", _submit_then_cancel)
+    res_cancel_race = await app_client.post(
+        f"/api/v1/tasks/{t_cancel_id}/execute", headers=owner_hdr
+    )
+    monkeypatch.setattr(ExecutionRuntimeService, "submit_execution", orig_submit)
+
+    assert res_cancel_race.status_code == 200
+    assert enqueued_ids == []
+    assert len(created_cancel_exec_id) == 1
+    async with factory() as db:
+        t_row = await db.scalar(sa.select(Task).where(Task.id == uuid.UUID(t_cancel_id)))
+        p_row = await db.scalar(
+            sa.select(TaskPlan).where(TaskPlan.task_id == uuid.UUID(t_cancel_id))
+        )
+        s_row = await db.scalar(
+            sa.select(TaskStep).where(TaskStep.task_id == uuid.UUID(t_cancel_id))
+        )
+        e_row = await db.scalar(
+            sa.select(Execution).where(Execution.id == created_cancel_exec_id[0])
+        )
+        assert t_row is not None and t_row.status == "cancelled"
+        assert p_row is not None and p_row.status == "cancelled"
+        assert s_row is not None and s_row.status == "cancelled"
+        assert s_row.input_ciphertext is None and s_row.input_purged_at is not None
+        assert e_row is not None and e_row.status == "cancelled"
+
+    # 2. Race: parallel step 2 submits, then real expire_approvals_job expires step 1 before Tx 3
+    t_exp_id = (
+        await app_client.post(
+            "/api/v1/tasks",
+            headers=owner_hdr,
+            json={
+                "objective": "Expire between parallel step 2 submit and Tx 3",
+                "autonomy_level": "autonomous",
+                "execution_preferences": {"provider": "mock"},
+            },
+        )
+    ).json()["id"]
+    assert (
+        await app_client.post(f"/api/v1/tasks/{t_exp_id}/plan", headers=owner_hdr)
+    ).status_code == 200
+
+    submit_calls: list[uuid.UUID] = []
+
+    async def _submit_then_expire_on_second(*args: Any, **kwargs: Any) -> Any:
+        execution = await orig_submit(*args, **kwargs)
+        submit_calls.append(execution.id)
+        if len(submit_calls) == 2:
+            async with factory() as exp_db:
+                await exp_db.execute(
+                    sa.update(Approval)
+                    .where(Approval.execution_id == submit_calls[0])
+                    .values(expires_at=datetime.now(UTC) - timedelta(seconds=30))
+                )
+                await exp_db.commit()
+            await expire_approvals_job(worker_ctx)
+        return execution
+
+    monkeypatch.setattr(
+        ExecutionRuntimeService, "submit_execution", _submit_then_expire_on_second
+    )
+    res_exp_race = await app_client.post(f"/api/v1/tasks/{t_exp_id}/execute", headers=owner_hdr)
+    monkeypatch.setattr(ExecutionRuntimeService, "submit_execution", orig_submit)
+
+    assert res_exp_race.status_code == 200
+    assert enqueued_ids == []
+    assert len(submit_calls) == 2
+    async with factory() as db:
+        t_row = await db.scalar(sa.select(Task).where(Task.id == uuid.UUID(t_exp_id)))
+        p_row = await db.scalar(
+            sa.select(TaskPlan).where(TaskPlan.task_id == uuid.UUID(t_exp_id))
+        )
+        st_rows = list(
+            (
+                await db.scalars(
+                    sa.select(TaskStep).where(TaskStep.task_id == uuid.UUID(t_exp_id))
+                )
+            ).all()
+        )
+        ex1 = await db.scalar(sa.select(Execution).where(Execution.id == submit_calls[0]))
+        ex2 = await db.scalar(sa.select(Execution).where(Execution.id == submit_calls[1]))
+        assert t_row is not None and t_row.status == "expired"
+        assert p_row is not None and p_row.status == "failed"
+        assert all(
+            s.status in ("failed", "cancelled") and s.input_purged_at is not None
+            for s in st_rows
+        )
+        assert ex1 is not None and ex1.status == "expired"
+        assert ex2 is not None and ex2.status == "cancelled"
+
+    # 3. Control: non-terminal task dispatch + fast inline R2 worker still completes cleanly
+    inline_seen: list[uuid.UUID] = []
+
+    async def _inline_worker_enqueue(exec_id: uuid.UUID) -> None:
+        async with factory() as check_db:
+            linked = await check_db.scalar(
+                sa.select(TaskStep).where(TaskStep.latest_execution_id == exec_id)
+            )
+            assert linked is not None and linked.status == "running"
+        inline_seen.append(exec_id)
+        await execute_tool_job(worker_ctx, str(exec_id))
+
+    worker_ctx["enqueue_execution"] = _inline_worker_enqueue
+    app_inst.state.enqueue_execution = _inline_worker_enqueue
+
+    t_ok_id = (
+        await app_client.post(
+            "/api/v1/tasks",
+            headers=owner_hdr,
+            json={
+                "objective": "Normal control task dispatch",
+                "autonomy_level": "autonomous",
+                "execution_preferences": {"provider": "mock"},
+            },
+        )
+    ).json()["id"]
+    assert (
+        await app_client.post(f"/api/v1/tasks/{t_ok_id}/plan", headers=owner_hdr)
+    ).status_code == 200
+    ok_res = await app_client.post(f"/api/v1/tasks/{t_ok_id}/execute", headers=owner_hdr)
+    assert ok_res.status_code == 200
+    assert len(inline_seen) == 1
+    assert ok_res.json()["task"]["status"] == "completed"

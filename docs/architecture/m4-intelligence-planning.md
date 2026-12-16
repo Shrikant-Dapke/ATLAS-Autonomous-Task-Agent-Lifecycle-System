@@ -1,6 +1,6 @@
 # ATLAS — Intelligence & Planning Milestone
 
-**Status:** Accepted & Verified — Official M4 Checkpoint (134/134 Backend, Web & Desktop Green)
+**Status:** Accepted & Verified — Official M4 Checkpoint + N1/D1 Cleanup (135/135 Backend, Web & Desktop Green)
 **Primary Reference:** [ATLAS_TECHNICAL_BLUEPRINT.md](../ATLAS_TECHNICAL_BLUEPRINT.md)
 **Prior Milestones:** [m1-foundation.md](m1-foundation.md) · [m2-auth-user-management.md](m2-auth-user-management.md) · [m3-tools-execution.md](m3-tools-execution.md)
 
@@ -92,7 +92,7 @@ Implemented in `apps/backend/src/atlas/agents/`:
   - `research`: `web.search`, `web.url_reader`, `browser.fetch`, `doc.generate`
   - `developer`: `fs.read`, `fs.write`, `git.inspect`, `python.execute`, `terminal.execute`
   - `data-analyst`: `data.csv_analyze`, `python.execute`, `fs.read`, `doc.generate`
-  - `document`: `doc.generate`, `fs.read`, `web.url_reader`
+  - `document`: `doc.generate`, `fs.read`, `fs.write`
 - **Custom Agents (`agent_type = "custom"`):** User-owned (`owner_id = auth.user.id`), invisible to other users, versioned immutably via `POST /api/v1/agents/{id}/versions`.
 - **Dynamic Task-Scoped Agents (`agent_type = "dynamic"`):** Ephemeral task-bound agents (`is_task_scoped = true`, `scoped_task_id`) verified for task ownership at creation; resolved exclusively for matching `task_id` in `AgentRegistryService.resolve_accessible_agent_version` and `PlanValidator.validate`. Deleting the bound task sets `scoped_task_id = NULL` (`ON DELETE SET NULL`) while keeping `is_task_scoped = true` so the expired dynamic agent remains unresolvable across all tasks. Mutable revisions remain blocked (`DYNAMIC_AGENT_IMMUTABLE`).
 - **Definition Validation:** Every version validates non-empty instructions, registered & DB-enabled tools (`AgentRegistryService.load_disabled_tool_keys`), caller permission bounds (users cannot bind tools whose required permissions exceed `auth.permissions`), bounded timeouts (`<= settings.execution_max_timeout_seconds`), bounded max steps (`<= settings.planning_max_steps`), and valid Draft 2020-12 `output_schema`.
@@ -223,16 +223,16 @@ All Phase 4 checks passed with zero failures and zero skips after the final code
 | Ruff lint | `uv run --directory apps/backend ruff check src tests` | Passed (`All checks passed!`, exit `0`) |
 | Alembic schema parity | `uv run --directory apps/backend alembic check` | Passed (`No new upgrade operations detected.`, exit `0`) |
 | PostgreSQL 17 migration roundtrip | `uv run --directory apps/backend alembic downgrade 0003_m3_tools_execution_engine` -> `upgrade head` -> `downgrade` -> `upgrade head` | Passed (verified against live PG17 + `alembic check` exit `0`) |
-| Backend full pytest suite | `uv run --directory apps/backend pytest -v` | **134 passed, 0 failed, 0 skipped** (`106.71s`, exit `0`) — includes M1–M3 regression, M4 security regressions, R1–R6 orchestration hardening & live background-worker R2 test, SQLite & PG17 migration/concurrency tests, live Redis/ARQ & Docker sandbox integration, and live Gemini `test_gemini_live_structured_output` + `test_gemini_live_goal_to_validated_plan` |
+| Backend full pytest suite | `uv run --directory apps/backend pytest -v` | **135 passed, 0 failed, 0 skipped** (`96.92s`, exit `0`) — includes M1–M3 regression, M4 security regressions, R1–R6 + N1 race hardening & live background-worker R2 test, SQLite & PG17 migration/concurrency tests, live Redis/ARQ & Docker sandbox integration, and live Gemini `test_gemini_live_structured_output` + `test_gemini_live_goal_to_validated_plan` |
 | Workspace TypeScript typecheck | `pnpm -r typecheck` | Passed (`@atlas/shared-types`, `@atlas/web`, `@atlas/desktop`, exit `0`) |
 | Web unit tests | `pnpm test:web` | **17 passed** across 4 test files (exit `0`) |
 | Web production build | `pnpm build:web` | Passed (Next.js `15.5.29`, 14 static pages, exit `0`) |
 | Desktop unit tests | `pnpm test:desktop` | **28 passed** across 6 test files (exit `0`) |
 | Desktop production build | `pnpm build:desktop` | Passed (`electron-vite` main `43.63 kB`, preload `1.39 kB`, renderer `673.26 kB`, exit `0`) |
 
-### Known Limitations & Accepted Non-Blocking Audit Notes
+### Known Limitations & Audit Follow-Up Resolution
 
-- **`N1` (Low, Non-Blocking):** In `TaskOrchestratorService.advance_task` Tx 3 (`apps/backend/src/atlas/tasks/service.py`), if the task owner concurrently cancels a task in the sub-millisecond DB-only window between `submit_execution(..., enqueue_fn=None)` committing a `queued` `Execution` and Tx 3 acquiring the `Task` row lock, `Task.status` remains `cancelled` (late worker sync is ignored), but Tx 3 does not re-check terminal `task_locked.status` before linking `step_locked.latest_execution_id` and calling `enqueue_fn`. No security, RBAC, tenant, or policy boundary is bypassed; tracked for future minor cleanup.
+- **`N1` (Resolved in Final Cleanup):** `TaskOrchestratorService.advance_task` Tx 3 (`apps/backend/src/atlas/tasks/service.py`) now re-checks terminal `task_locked.status`, `current_plan_id`, and `plan_locked.status` after acquiring the `Task` row lock post-submission; if the parent task concurrently became `cancelled`, `expired`, `failed`, or `completed`, the step is finalized cleanly without enqueueing and the newly created execution is cancelled outside the `Task` row lock via `_cancel_sibling_executions`.
 
 ### Explicitly Deferred Work
 

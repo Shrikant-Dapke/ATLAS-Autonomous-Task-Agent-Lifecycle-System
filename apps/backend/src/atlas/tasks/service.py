@@ -1290,10 +1290,53 @@ class TaskOrchestratorService:
                 .with_for_update()
                 .execution_options(populate_existing=True)
             )
-            assert task_locked is not None and plan_locked is not None and step_locked is not None
-            step_locked.latest_execution_id = execution.id
             exec_id = execution.id
             exec_status = execution.status
+            is_task_terminal = (
+                task_locked is None
+                or task_locked.current_plan_id != active_plan_id
+                or task_locked.status
+                in (
+                    TaskStatus.CANCELLED.value,
+                    TaskStatus.EXPIRED.value,
+                    TaskStatus.FAILED.value,
+                    TaskStatus.COMPLETED.value,
+                )
+                or plan_locked is None
+                or plan_locked.status
+                not in (TaskPlanStatus.VALIDATED.value, TaskPlanStatus.ACTIVE.value)
+                or step_locked is None
+            )
+            if is_task_terminal:
+                terminal_reason = (
+                    task_locked.status if task_locked is not None else "deleted"
+                )
+                abort_now = datetime.now(UTC)
+                if step_locked is not None:
+                    step_locked.latest_execution_id = exec_id
+                    if step_locked.status == TaskStepStatus.READY.value:
+                        step_locked.status = TaskStepStatus.CANCELLED.value
+                        step_locked.finished_at = abort_now
+                    if task_locked is not None and task_locked.status in (
+                        TaskStatus.CANCELLED.value,
+                        TaskStatus.EXPIRED.value,
+                    ):
+                        _purge_step_input(step_locked, abort_now)
+                    await db.commit()
+                else:
+                    await db.rollback()
+                if exec_status in _NON_TERMINAL_EXECUTION_STATUSES:
+                    await TaskOrchestratorService._cancel_sibling_executions(
+                        db,
+                        user_id=active_user_id,
+                        execution_ids=[exec_id],
+                        bridge_manager=bridge_manager,
+                        redis=redis,
+                        reason=f"Parent task became {terminal_reason} before dispatch",
+                    )
+                break
+
+            step_locked.latest_execution_id = exec_id
             step_key_snap = step_locked.step_key
 
             if exec_status == ExecutionStatus.DENIED.value:
