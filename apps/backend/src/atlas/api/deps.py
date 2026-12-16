@@ -23,6 +23,7 @@ from atlas.db.session import get_db_session
 from atlas.email.base import EmailProvider
 from atlas.email.factory import create_email_provider
 from atlas.execution.artifacts import ArtifactStore
+from atlas.providers.registry import ProviderRegistry, create_default_provider_registry
 from atlas.rbac.service import RBACService
 from atlas.tools.registry import ToolRegistry
 from atlas.users.service import UserService
@@ -285,6 +286,16 @@ def get_artifact_store(
         store = ArtifactStore(settings.artifacts_dir, max_bytes=settings.artifact_max_bytes)
         request.app.state.artifact_store = store
     return store
+
+
+def get_provider_registry(
+    request: Request, settings: Settings = Depends(get_app_settings)
+) -> ProviderRegistry:
+    registry = getattr(request.app.state, "provider_registry", None)
+    if registry is None:
+        registry = create_default_provider_registry(settings)
+        request.app.state.provider_registry = registry
+    return registry
 
 
 def get_execution_enqueue_fn(

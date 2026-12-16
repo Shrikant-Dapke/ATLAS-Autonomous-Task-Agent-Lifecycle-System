@@ -30,6 +30,28 @@ class Execution(Base):
             ondelete="CASCADE",
             name="fk_executions_workspace_owner_device",
         ),
+        sa.ForeignKeyConstraint(
+            ["task_id", "user_id"],
+            ["tasks.id", "tasks.user_id"],
+            ondelete="CASCADE",
+            name="fk_executions_task_owner",
+        ),
+        sa.ForeignKeyConstraint(
+            ["step_id", "task_id", "user_id"],
+            ["task_steps.id", "task_steps.task_id", "task_steps.user_id"],
+            ondelete="CASCADE",
+            name="fk_executions_step_owner",
+        ),
+        sa.ForeignKeyConstraint(
+            ["agent_version_id"],
+            ["agent_versions.id"],
+            ondelete="SET NULL",
+            name="fk_executions_agent_version",
+        ),
+        sa.CheckConstraint(
+            "step_id IS NULL OR task_id IS NOT NULL",
+            name="ck_executions_step_requires_task",
+        ),
         sa.CheckConstraint(
             "workspace_id IS NULL OR device_id IS NOT NULL",
             name="ck_executions_workspace_requires_device",

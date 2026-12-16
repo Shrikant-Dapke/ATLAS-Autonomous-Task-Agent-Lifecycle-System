@@ -668,10 +668,10 @@ class ApprovalService:
         return latest
 
     @staticmethod
-    async def expire_stale_approvals(
+    async def expire_stale_approvals_with_execution_ids(
         db: AsyncSession, *, now: datetime | None = None
-    ) -> int:
-        """Expire overdue pending and unconsumed approved approvals (canonical lock order)."""
+    ) -> tuple[int, list[uuid.UUID]]:
+        """Expire overdue approvals and return `(count, expired_execution_ids)`."""
         cutoff = now or datetime.now(UTC)
         stale_filter = sa.and_(
             Approval.expires_at <= cutoff,
@@ -689,7 +689,7 @@ class ApprovalService:
             ).all()
         )
         if not candidate_exec_ids:
-            return 0
+            return 0, []
 
         # Canonical lock order: Execution first (sorted by id) -> Approval second.
         locked_execs = list(
@@ -704,7 +704,7 @@ class ApprovalService:
             ).all()
         )
         if not locked_execs:
-            return 0
+            return 0, []
 
         executions = {ex.id: ex for ex in locked_execs}
         stale_rows = list(
@@ -719,8 +719,9 @@ class ApprovalService:
             ).all()
         )
         if not stale_rows:
-            return 0
+            return 0, []
 
+        expired_exec_ids: list[uuid.UUID] = []
         for approval in stale_rows:
             approval.status = ApprovalStatus.EXPIRED.value
             ex = executions.get(approval.execution_id)
@@ -729,6 +730,7 @@ class ApprovalService:
                 ExecutionStatus.QUEUED.value,
             ):
                 ex.status = ExecutionStatus.EXPIRED.value
+                expired_exec_ids.append(ex.id)
             await AuditService.record(
                 db,
                 "approval.expired",
@@ -738,7 +740,15 @@ class ApprovalService:
                 metadata={"execution_id": str(approval.execution_id), "sweeper": True},
             )
         await db.commit()
-        return len(stale_rows)
+        return len(stale_rows), sorted(set(expired_exec_ids))
+
+    @staticmethod
+    async def expire_stale_approvals(
+        db: AsyncSession, *, now: datetime | None = None
+    ) -> int:
+        """Expire overdue pending and unconsumed approved approvals (canonical lock order)."""
+        count, _ = await ApprovalService.expire_stale_approvals_with_execution_ids(db, now=now)
+        return count
 
     @staticmethod
     async def get_approval(

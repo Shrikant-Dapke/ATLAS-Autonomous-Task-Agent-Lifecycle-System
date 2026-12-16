@@ -22,6 +22,7 @@ class MockLLMProvider(LLMProvider):
     """Deterministic in-memory provider implementing the full LLMProvider contract."""
 
     provider_name = "mock"
+    deployment_scope = "test"
 
     def __init__(
         self,

@@ -228,6 +228,36 @@ class ToolProviderUnavailableError(AtlasError):
         )
 
 
+class PlanValidationError(ValidationError):
+    def __init__(
+        self,
+        message: str = "Generated task plan failed deterministic validation",
+        code: str = "INVALID_PLAN",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(
+            code=code,
+            message=message,
+            details=details,
+        )
+
+
+class PlanningError(AtlasError):
+    def __init__(
+        self,
+        message: str = "Task goal analysis or planning failed",
+        code: str = "PLANNING_FAILED",
+        details: dict[str, Any] | None = None,
+        status_code: int = status.HTTP_502_BAD_GATEWAY,
+    ) -> None:
+        super().__init__(
+            code=code,
+            message=message,
+            status_code=status_code,
+            details=details,
+        )
+
+
 def build_error_payload(
     code: str,
     message: str,

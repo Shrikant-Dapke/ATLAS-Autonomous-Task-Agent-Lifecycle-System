@@ -30,6 +30,7 @@ class GeminiAdapter(LLMProvider):
     """Provider adapter for Google Gemini via the `google-genai` async SDK."""
 
     provider_name = "gemini"
+    deployment_scope = "cloud"
 
     def __init__(
         self,

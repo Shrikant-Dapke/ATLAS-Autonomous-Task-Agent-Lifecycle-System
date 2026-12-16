@@ -11,8 +11,14 @@ from atlas.core.logging import configure_logging, get_logger
 from atlas.db.redis import close_redis, init_redis
 from atlas.db.session import close_db, init_db
 from atlas.execution.artifacts import ArtifactStore
+from atlas.providers.registry import create_default_provider_registry
 from atlas.tools.registry import ToolRegistry
-from atlas.workers.jobs import execute_tool_job, expire_approvals_job
+from atlas.workers.jobs import (
+    advance_task_job,
+    execute_tool_job,
+    expire_approvals_job,
+    plan_task_job,
+)
 
 logger = get_logger(__name__)
 
@@ -32,11 +38,14 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     bridge_manager = BridgeConnectionManager(
         presence_ttl_seconds=settings.bridge_presence_ttl_seconds
     )
+    if "redis" in ctx and hasattr(ctx["redis"], "enqueue_job"):
+        ctx["arq_pool"] = ctx["redis"]
     ctx["settings"] = settings
     ctx["session_factory"] = session_factory
     ctx["redis"] = redis_client
     ctx["bridge_manager"] = bridge_manager
     ctx["tool_registry"] = ToolRegistry(bridge_manager=bridge_manager)
+    ctx["provider_registry"] = create_default_provider_registry(settings)
     ctx["artifact_store"] = ArtifactStore(
         settings.artifacts_dir, max_bytes=settings.artifact_max_bytes
     )
@@ -59,7 +68,13 @@ def build_redis_settings(redis_url: str | None = None) -> RedisSettings:
 class WorkerSettings:
     """ARQ worker entrypoint: `arq atlas.workers.settings.WorkerSettings`."""
 
-    functions = [health_ping_job, execute_tool_job, expire_approvals_job]
+    functions = [
+        health_ping_job,
+        execute_tool_job,
+        expire_approvals_job,
+        plan_task_job,
+        advance_task_job,
+    ]
     cron_jobs = [cron(expire_approvals_job, second=0)]
     on_startup = on_startup
     on_shutdown = on_shutdown

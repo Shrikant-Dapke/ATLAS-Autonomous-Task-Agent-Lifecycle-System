@@ -134,6 +134,12 @@ class Settings(BaseSettings):
     web_search_api_key: str = ""
     browser_driver: Literal["none", "playwright", "mock"] = "none"
 
+    # Intelligence & Planning
+    planning_max_steps: int = Field(default=20, ge=1, le=50)
+    planning_max_repair_attempts: int = Field(default=1, ge=0, le=3)
+    task_default_max_retries: int = Field(default=2, ge=0, le=10)
+    task_default_max_replans: int = Field(default=2, ge=0, le=5)
+
     @field_validator("bridge_require_wss", mode="before")
     @classmethod
     def _normalize_optional_bool(cls, value: object) -> object:

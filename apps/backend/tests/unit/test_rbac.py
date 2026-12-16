@@ -19,7 +19,7 @@ from atlas.rbac.service import RBACService
 
 def test_rbac_permission_matrix_and_hierarchy() -> None:
     # Every defined PermissionCode must have metadata and belong to SUPER_ADMIN
-    assert len(PermissionCode) == 35
+    assert len(PermissionCode) == 43
     assert set(PERMISSION_METADATA.keys()) == set(PermissionCode)
     assert ROLE_PERMISSIONS[RoleName.SUPER_ADMIN] == frozenset(PermissionCode)
 

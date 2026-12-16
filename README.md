@@ -2,7 +2,7 @@
 
 ATLAS is a hybrid autonomous AI agent platform built as a **Modular Monolith + Execution Workers** with a custom orchestration runtime, persistent DAG workflows, adaptive autonomy policies, and hybrid local/cloud execution.
 
-See [docs/ATLAS_TECHNICAL_BLUEPRINT.md](docs/ATLAS_TECHNICAL_BLUEPRINT.md) for the complete architecture specification, [docs/architecture/m1-foundation.md](docs/architecture/m1-foundation.md) for Milestone 1, [docs/architecture/m2-auth-user-management.md](docs/architecture/m2-auth-user-management.md) for Milestone 2 (Authentication, RBAC & User Management), and [docs/architecture/m3-tools-execution.md](docs/architecture/m3-tools-execution.md) for Milestone 3 (Tools & Execution Engine).
+See [docs/ATLAS_TECHNICAL_BLUEPRINT.md](docs/ATLAS_TECHNICAL_BLUEPRINT.md) for the complete architecture specification, [docs/architecture/m1-foundation.md](docs/architecture/m1-foundation.md) for Milestone 1, [docs/architecture/m2-auth-user-management.md](docs/architecture/m2-auth-user-management.md) for Milestone 2 (Authentication, RBAC & User Management), [docs/architecture/m3-tools-execution.md](docs/architecture/m3-tools-execution.md) for Milestone 3 (Tools & Execution Engine), and [docs/architecture/m4-intelligence-planning.md](docs/architecture/m4-intelligence-planning.md) for Intelligence & Planning (Agents, Goal Understanding, DAG Task Planning & M3 Execution Integration).
 
 ## Prerequisites
 
@@ -10,7 +10,7 @@ See [docs/ATLAS_TECHNICAL_BLUEPRINT.md](docs/ATLAS_TECHNICAL_BLUEPRINT.md) for t
 - **Python 3.13** and **`uv`** (`0.13+`)
 - **Node.js 22/24+** and **`pnpm`** (`11+`)
 
-## Quick Start (M3 — Tools, Execution Engine & Desktop Bridge)
+## Quick Start (M1–M4 — Execution Engine, Intelligence & Planning)
 
 1. **Configure environment variables:**
    Copy `.env.example` to `.env` and fill in secrets (`JWT_SECRET_KEY`, optional `GEMINI_API_KEY`, `RESEND_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and required `>=32`-character `EXECUTION_INPUT_ENCRYPTION_KEY` in `staging`/`production`).
@@ -65,7 +65,7 @@ uv run --directory apps/backend ruff check src tests
 uv run --directory apps/backend alembic check        # Requires running PostgreSQL
 uv run --directory apps/backend pytest -v            # Full suite (PG17 + Redis + ARQ + Docker + Live Gemini)
 uv run --directory apps/backend pytest -v -m "not integration"
-uv run --directory apps/backend pytest -v tests/integration/test_m3_live_e2e.py
+uv run --directory apps/backend pytest -v tests/integration/test_m3_live_e2e.py tests/integration/test_planning_live_integration.py
 
 # Shared types, Web, Desktop tests, builds & packaged Electron E2E
 pnpm -r typecheck

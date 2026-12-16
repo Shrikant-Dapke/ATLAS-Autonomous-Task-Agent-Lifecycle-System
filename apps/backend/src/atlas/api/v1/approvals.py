@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 
+import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,9 +13,12 @@ from atlas.api.deps import (
     EnqueueExecutionFn,
     extract_request_metadata,
     get_app_settings,
+    get_bridge_manager,
     get_current_auth_context,
     get_execution_enqueue_fn,
+    get_tool_registry,
 )
+from atlas.approvals.models import Approval
 from atlas.approvals.schemas import (
     ApprovalResponse,
     ApproveActionRequest,
@@ -23,11 +27,15 @@ from atlas.approvals.schemas import (
     RejectActionRequest,
 )
 from atlas.approvals.service import ApprovalMetadata, ApprovalService
+from atlas.bridge.manager import BridgeConnectionManager
 from atlas.core.config import Settings
-from atlas.core.errors import AuthorizationError
+from atlas.core.errors import AuthorizationError, ConflictError
+from atlas.db.redis import get_redis_client
 from atlas.db.session import get_db_session
 from atlas.rbac.dependencies import require_permissions
 from atlas.rbac.permissions import PermissionCode
+from atlas.tasks.service import TaskOrchestratorService
+from atlas.tools.registry import ToolRegistry
 
 router = APIRouter(prefix="/approvals", tags=["approvals"])
 
@@ -75,18 +83,46 @@ async def approve_action(
     auth: AuthContext = Depends(require_permissions(PermissionCode.APPROVALS_DECIDE_OWN)),
     db: AsyncSession = Depends(get_db_session),
     settings: Settings = Depends(get_app_settings),
+    registry: ToolRegistry = Depends(get_tool_registry),
+    bridge_manager: BridgeConnectionManager = Depends(get_bridge_manager),
     enqueue_fn: EnqueueExecutionFn = Depends(get_execution_enqueue_fn),
 ) -> ApprovalResponse:
     req_meta = extract_request_metadata(request, settings=settings)
-    approval = await ApprovalService.approve(
+    redis = getattr(request.app.state, "redis", None) or get_redis_client()
+    try:
+        approval = await ApprovalService.approve(
+            db,
+            approval_id=approval_id,
+            auth=auth,
+            expected_action_hash=payload.expected_action_hash if payload is not None else None,
+            reason=payload.reason if payload is not None else None,
+            metadata=ApprovalMetadata(
+                ip_address=req_meta.ip_address, user_agent=req_meta.user_agent
+            ),
+        )
+    except ConflictError as exc:
+        if exc.code == "APPROVAL_EXPIRED":
+            expired_exec_id = await db.scalar(
+                sa.select(Approval.execution_id).where(Approval.id == approval_id)
+            )
+            if expired_exec_id is not None:
+                await TaskOrchestratorService.sync_execution_result(
+                    db,
+                    execution_id=expired_exec_id,
+                    settings=settings,
+                    tool_registry=registry,
+                    bridge_manager=bridge_manager,
+                    redis=redis,
+                )
+        raise
+    await TaskOrchestratorService.sync_execution_result(
         db,
-        approval_id=approval_id,
-        auth=auth,
-        expected_action_hash=payload.expected_action_hash if payload is not None else None,
-        reason=payload.reason if payload is not None else None,
-        metadata=ApprovalMetadata(
-            ip_address=req_meta.ip_address, user_agent=req_meta.user_agent
-        ),
+        execution_id=approval.execution_id,
+        settings=settings,
+        tool_registry=registry,
+        bridge_manager=bridge_manager,
+        redis=redis,
+        enqueue_fn=enqueue_fn,
     )
     await enqueue_fn(approval.execution_id)
     return ApprovalResponse.model_validate(approval)
@@ -100,16 +136,43 @@ async def reject_action(
     auth: AuthContext = Depends(require_permissions(PermissionCode.APPROVALS_DECIDE_OWN)),
     db: AsyncSession = Depends(get_db_session),
     settings: Settings = Depends(get_app_settings),
+    registry: ToolRegistry = Depends(get_tool_registry),
+    bridge_manager: BridgeConnectionManager = Depends(get_bridge_manager),
 ) -> ApprovalResponse:
     req_meta = extract_request_metadata(request, settings=settings)
-    approval = await ApprovalService.reject(
+    redis = getattr(request.app.state, "redis", None) or get_redis_client()
+    try:
+        approval = await ApprovalService.reject(
+            db,
+            approval_id=approval_id,
+            auth=auth,
+            reason=payload.reason if payload is not None else None,
+            metadata=ApprovalMetadata(
+                ip_address=req_meta.ip_address, user_agent=req_meta.user_agent
+            ),
+        )
+    except ConflictError as exc:
+        if exc.code == "APPROVAL_EXPIRED":
+            expired_exec_id = await db.scalar(
+                sa.select(Approval.execution_id).where(Approval.id == approval_id)
+            )
+            if expired_exec_id is not None:
+                await TaskOrchestratorService.sync_execution_result(
+                    db,
+                    execution_id=expired_exec_id,
+                    settings=settings,
+                    tool_registry=registry,
+                    bridge_manager=bridge_manager,
+                    redis=redis,
+                )
+        raise
+    await TaskOrchestratorService.sync_execution_result(
         db,
-        approval_id=approval_id,
-        auth=auth,
-        reason=payload.reason if payload is not None else None,
-        metadata=ApprovalMetadata(
-            ip_address=req_meta.ip_address, user_agent=req_meta.user_agent
-        ),
+        execution_id=approval.execution_id,
+        settings=settings,
+        tool_registry=registry,
+        bridge_manager=bridge_manager,
+        redis=redis,
     )
     return ApprovalResponse.model_validate(approval)
 
@@ -122,6 +185,8 @@ async def cancel_approval(
     auth: AuthContext = Depends(get_current_auth_context),
     db: AsyncSession = Depends(get_db_session),
     settings: Settings = Depends(get_app_settings),
+    registry: ToolRegistry = Depends(get_tool_registry),
+    bridge_manager: BridgeConnectionManager = Depends(get_bridge_manager),
 ) -> ApprovalResponse:
     has_perm = (
         PermissionCode.APPROVALS_DECIDE_OWN.value in auth.permissions
@@ -141,5 +206,14 @@ async def cancel_approval(
         metadata=ApprovalMetadata(
             ip_address=req_meta.ip_address, user_agent=req_meta.user_agent
         ),
+    )
+    redis = getattr(request.app.state, "redis", None) or get_redis_client()
+    await TaskOrchestratorService.sync_execution_result(
+        db,
+        execution_id=approval.execution_id,
+        settings=settings,
+        tool_registry=registry,
+        bridge_manager=bridge_manager,
+        redis=redis,
     )
     return ApprovalResponse.model_validate(approval)

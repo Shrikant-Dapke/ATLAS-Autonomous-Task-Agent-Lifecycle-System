@@ -201,6 +201,85 @@ class ExecutionRuntimeService:
         return device, workspace, device_is_online
 
     @staticmethod
+    async def _validate_planning_references(
+        db: AsyncSession,
+        *,
+        user_id: uuid.UUID,
+        task_id: uuid.UUID | None,
+        step_id: uuid.UUID | None,
+        agent_version_id: uuid.UUID | None,
+        meta: ExecutionMetadata,
+    ) -> None:
+        """Verify ownership and scope of forward-linked task/step/agent_version references."""
+        if step_id is not None and task_id is None:
+            raise ValidationError(
+                message="step_id requires task_id.",
+                code="VALIDATION_ERROR",
+            )
+        if task_id is None and step_id is None and agent_version_id is None:
+            return
+
+        from atlas.agents.models import Agent, AgentVersion
+        from atlas.tasks.models import Task, TaskStep
+
+        async def _deny(ref_kind: str, ref_value: uuid.UUID) -> None:
+            await SecurityEventRecorder.record(
+                db,
+                user_id=user_id,
+                event_type="execution.invalid_planning_reference_denied",
+                severity="warning",
+                ip_address=meta.ip_address,
+                user_agent=meta.user_agent,
+                metadata={"reference_kind": ref_kind, "reference_id": str(ref_value)},
+            )
+            await db.commit()
+            raise AuthorizationError(
+                message="You do not have access to the specified planning resource.",
+                code="RESOURCE_ACCESS_DENIED",
+            )
+
+        if task_id is not None:
+            owned_task = await db.scalar(
+                sa.select(Task.id).where(Task.id == task_id, Task.user_id == user_id)
+            )
+            if owned_task is None:
+                await _deny("task_id", task_id)
+
+        if step_id is not None:
+            owned_step = await db.scalar(
+                sa.select(TaskStep.id).where(
+                    TaskStep.id == step_id,
+                    TaskStep.task_id == task_id,
+                    TaskStep.user_id == user_id,
+                )
+            )
+            if owned_step is None:
+                await _deny("step_id", step_id)
+
+        if agent_version_id is not None:
+            agent_scope_filter = (
+                sa.or_(
+                    Agent.is_task_scoped.is_(False),
+                    sa.and_(Agent.scoped_task_id.is_not(None), Agent.scoped_task_id == task_id),
+                )
+                if task_id is not None
+                else Agent.is_task_scoped.is_(False)
+            )
+            allowed_ver = await db.scalar(
+                sa.select(AgentVersion.id)
+                .join(Agent, Agent.id == AgentVersion.agent_id)
+                .where(
+                    AgentVersion.id == agent_version_id,
+                    AgentVersion.is_active.is_(True),
+                    Agent.status == "active",
+                    sa.or_(Agent.owner_id.is_(None), Agent.owner_id == user_id),
+                    agent_scope_filter,
+                )
+            )
+            if allowed_ver is None:
+                await _deny("agent_version_id", agent_version_id)
+
+    @staticmethod
     async def submit_execution(
         db: AsyncSession,
         *,
@@ -270,6 +349,14 @@ class ExecutionRuntimeService:
                 meta=meta,
                 action_label="submit",
             )
+        )
+        await ExecutionRuntimeService._validate_planning_references(
+            db,
+            user_id=auth.user.id,
+            task_id=payload.task_id,
+            step_id=payload.step_id,
+            agent_version_id=payload.agent_version_id,
+            meta=meta,
         )
 
         autonomy_level = payload.autonomy_level
@@ -880,6 +967,14 @@ class ExecutionRuntimeService:
                 message="Only the execution owner can retry this execution.",
                 code="RESOURCE_ACCESS_DENIED",
             )
+        if execution.task_id is not None:
+            raise ConflictError(
+                message=(
+                    "Task-linked executions cannot be retried directly; "
+                    "use POST /api/v1/tasks/{task_id}/retry instead."
+                ),
+                code="TASK_MANAGED_EXECUTION",
+            )
         if execution.status not in (
             ExecutionStatus.FAILED.value,
             ExecutionStatus.TIMED_OUT.value,
@@ -1030,6 +1125,14 @@ class ExecutionRuntimeService:
             raise AuthorizationError(
                 message="Only the execution owner can request re-approval.",
                 code="APPROVAL_OWNER_REQUIRED",
+            )
+        if execution.task_id is not None:
+            raise ConflictError(
+                message=(
+                    "Task-linked executions cannot request direct re-approval; "
+                    "use POST /api/v1/tasks/{task_id}/retry instead."
+                ),
+                code="TASK_MANAGED_EXECUTION",
             )
         return await ApprovalService.request_reapproval(
             db,

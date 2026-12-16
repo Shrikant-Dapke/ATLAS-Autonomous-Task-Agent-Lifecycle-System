@@ -509,3 +509,216 @@ export interface BridgeTicketResponse {
   device_id: string;
 }
 
+// =============================================================================
+// Intelligence & Planning — Agents, Versioned DAG Plans, Steps & Task Events
+// =============================================================================
+
+export type AgentType = "builtin" | "custom" | "dynamic";
+export type AgentStatus = "active" | "archived" | "expired";
+export type TaskStatus =
+  | "created"
+  | "understanding"
+  | "planning"
+  | "awaiting_approval"
+  | "ready"
+  | "running"
+  | "replanning"
+  | "verifying"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "expired";
+export type TaskPlanStatus =
+  | "draft"
+  | "validated"
+  | "active"
+  | "superseded"
+  | "rejected"
+  | "completed"
+  | "failed"
+  | "cancelled";
+export type TaskStepStatus =
+  | "pending"
+  | "ready"
+  | "awaiting_approval"
+  | "running"
+  | "completed"
+  | "failed"
+  | "skipped"
+  | "cancelled";
+
+export interface AgentVersionItem {
+  id: string;
+  agent_id: string;
+  version: number;
+  instructions: string;
+  capabilities: string[];
+  allowed_tools: string[];
+  model_policy: Record<string, unknown>;
+  memory_policy: Record<string, unknown>;
+  execution_limits: Record<string, unknown>;
+  output_schema: Record<string, unknown>;
+  definition_hash: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface AgentItem {
+  id: string;
+  owner_id: string | null;
+  slug: string;
+  name: string;
+  description: string;
+  agent_type: AgentType | string;
+  status: AgentStatus | string;
+  is_task_scoped: boolean;
+  scoped_task_id: string | null;
+  created_at: string;
+  updated_at: string;
+  latest_version: AgentVersionItem | null;
+  versions: AgentVersionItem[];
+}
+
+export interface CreateAgentRequest {
+  slug: string;
+  name: string;
+  description: string;
+  instructions: string;
+  capabilities: string[];
+  allowed_tools: string[];
+  model_policy?: Record<string, unknown>;
+  memory_policy?: Record<string, unknown>;
+  execution_limits?: Record<string, unknown>;
+  output_schema?: Record<string, unknown>;
+}
+
+export interface CreateAgentVersionRequest {
+  instructions: string;
+  capabilities: string[];
+  allowed_tools: string[];
+  model_policy?: Record<string, unknown>;
+  memory_policy?: Record<string, unknown>;
+  execution_limits?: Record<string, unknown>;
+  output_schema?: Record<string, unknown>;
+}
+
+export interface CreateDynamicAgentRequest extends CreateAgentVersionRequest {
+  task_id?: string | null;
+  name: string;
+  description: string;
+  slug?: string | null;
+}
+
+export interface CreateTaskRequest {
+  objective: string;
+  title?: string | null;
+  conversation_id?: string | null;
+  priority?: number;
+  autonomy_level?: AutonomyLevel | null;
+  data_classification?: DataClassification;
+  execution_preferences?: Record<string, unknown>;
+  idempotency_key?: string | null;
+  max_retries?: number | null;
+  max_replans?: number | null;
+}
+
+export interface TaskSummary {
+  id: string;
+  user_id: string;
+  conversation_id: string | null;
+  title: string;
+  objective: string;
+  status: TaskStatus | string;
+  priority: number;
+  autonomy_level: AutonomyLevel | string;
+  data_classification: DataClassification | string;
+  execution_preferences_json: Record<string, unknown>;
+  intent_json: Record<string, unknown> | null;
+  current_plan_id: string | null;
+  result_json: Record<string, unknown> | null;
+  error_json: Record<string, unknown> | null;
+  retry_count: number;
+  max_retries: number;
+  replan_count: number;
+  max_replans: number;
+  idempotency_key: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskPlanItem {
+  id: string;
+  task_id: string;
+  user_id: string;
+  revision: number;
+  status: TaskPlanStatus | string;
+  planner_provider: string;
+  planner_model: string;
+  graph_json: Record<string, unknown>;
+  plan_hash: string;
+  validation_errors_json: Array<Record<string, unknown>> | null;
+  created_at: string;
+}
+
+export interface TaskStepItem {
+  id: string;
+  plan_id: string;
+  task_id: string;
+  user_id: string;
+  step_key: string;
+  step_order: number;
+  title: string;
+  description: string;
+  agent_version_id: string;
+  tool_name: string;
+  tool_version: string;
+  execution_target: ExecutionTarget | string | null;
+  dependencies: string[];
+  expected_output: string;
+  verification_criteria: Record<string, unknown>;
+  constraints_json: Record<string, unknown>;
+  input_hash: string;
+  input_redacted_json: Record<string, unknown>;
+  input_purged_at: string | null;
+  output_json: Record<string, unknown> | null;
+  error_json: Record<string, unknown> | null;
+  status: TaskStepStatus | string;
+  latest_execution_id: string | null;
+  attempt: number;
+  max_retries: number;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskEventItem {
+  id: string;
+  task_id: string;
+  sequence: number;
+  event_type: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface TaskDetailResponse {
+  task: TaskSummary;
+  plans: TaskPlanItem[];
+  steps: TaskStepItem[];
+}
+
+export interface PaginatedTasksResponse {
+  items: TaskSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface TaskEventsListResponse {
+  task_id: string;
+  items: TaskEventItem[];
+  total: number;
+}
+

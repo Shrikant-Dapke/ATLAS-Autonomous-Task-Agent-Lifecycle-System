@@ -9,6 +9,7 @@ from arq.connections import RedisSettings
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from atlas.agents.service import AgentRegistryService
 from atlas.api.router import api_v1_router
 from atlas.auth.oauth_google import GoogleOAuthClient
 from atlas.bridge.manager import BridgeConnectionManager
@@ -61,6 +62,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with contextlib.suppress(Exception):
             async with session_factory() as db:
                 await tool_registry.sync_to_db(db)
+                await AgentRegistryService.ensure_builtin_agents_seeded(
+                    db, tool_registry=tool_registry
+                )
                 await db.commit()
 
         logger.info("atlas_backend_started", env=cfg.app_env, version=cfg.app_version)

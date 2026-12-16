@@ -58,6 +58,16 @@ EXPECTED_M3_TABLES = {
     "execution_artifacts",
 }
 
+EXPECTED_PLANNING_TABLES = {
+    "agents",
+    "agent_versions",
+    "agent_tools",
+    "tasks",
+    "task_plans",
+    "task_steps",
+    "task_events",
+}
+
 
 @pytest.mark.integration
 @pytest.mark.asyncio
@@ -82,14 +92,17 @@ async def test_real_postgres_connectivity_m1_tables_and_pgvector() -> None:
                     )
                 )
             ).scalars().all()
-            assert (EXPECTED_M1_TABLES | EXPECTED_M2_TABLES | EXPECTED_M3_TABLES).issubset(
-                set(rows)
-            )
+            assert (
+                EXPECTED_M1_TABLES
+                | EXPECTED_M2_TABLES
+                | EXPECTED_M3_TABLES
+                | EXPECTED_PLANNING_TABLES
+            ).issubset(set(rows))
 
             alembic_ver = (
                 await conn.execute(sa.text("SELECT version_num FROM alembic_version"))
             ).scalar_one()
-            assert alembic_ver == "0003_m3_tools_execution_engine"
+            assert alembic_ver == "0004_intelligence_planning"
 
             role_names = set(
                 (await conn.execute(sa.text("SELECT name FROM roles"))).scalars().all()
@@ -98,7 +111,7 @@ async def test_real_postgres_connectivity_m1_tables_and_pgvector() -> None:
             perm_count = (
                 await conn.execute(sa.text("SELECT count(*) FROM permissions"))
             ).scalar_one()
-            assert perm_count == 35
+            assert perm_count == 43
 
             available = (
                 await conn.execute(
@@ -393,7 +406,13 @@ async def test_real_postgres_m1_to_m2_upgrade_and_clean_roundtrip() -> None:
                 ).scalar_one()
                 assert pref_count == 2
 
-            # 3) Downgrade M3 -> M2 -> M1 -> base -> head on PostgreSQL
+            # 3) Downgrade 0004 -> M3 -> M2 -> M1 -> base -> head on PostgreSQL
+            await asyncio.to_thread(command.downgrade, cfg, "0003_m3_tools_execution_engine")
+            async with temp_engine.connect() as conn:
+                m3_perm_count = (
+                    await conn.execute(sa.text("SELECT count(*) FROM permissions"))
+                ).scalar_one()
+                assert m3_perm_count == 35
             await asyncio.to_thread(command.downgrade, cfg, "0002_m2_rbac_user_management")
             async with temp_engine.connect() as conn:
                 m2_perm_count = (
@@ -417,12 +436,15 @@ async def test_real_postgres_m1_to_m2_upgrade_and_clean_roundtrip() -> None:
                     .all()
                 )
                 assert (
-                    EXPECTED_M1_TABLES | EXPECTED_M2_TABLES | EXPECTED_M3_TABLES
+                    EXPECTED_M1_TABLES
+                    | EXPECTED_M2_TABLES
+                    | EXPECTED_M3_TABLES
+                    | EXPECTED_PLANNING_TABLES
                 ).issubset(tables)
-                m3_perm_count = (
+                final_perm_count = (
                     await conn.execute(sa.text("SELECT count(*) FROM permissions"))
                 ).scalar_one()
-                assert m3_perm_count == 35
+                assert final_perm_count == 43
         finally:
             await temp_engine.dispose()
     finally:

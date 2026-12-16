@@ -47,6 +47,14 @@ class PermissionCode(StrEnum):
     ARTIFACTS_READ_OWN = "artifacts:read:own"
     BRIDGE_CONNECT_OWN = "bridge:connect:own"
 
+    # Intelligence & Planning user permissions
+    TASKS_CREATE = "tasks:create"
+    TASKS_READ_OWN = "tasks:read:own"
+    TASKS_UPDATE_OWN = "tasks:update:own"
+    TASKS_CANCEL_OWN = "tasks:cancel:own"
+    AGENTS_READ = "agents:read"
+    AGENTS_MANAGE_OWN = "agents:manage:own"
+
     # Admin permissions
     USERS_LIST = "users:list"
     USERS_READ = "users:read"
@@ -58,6 +66,7 @@ class PermissionCode(StrEnum):
     EXECUTIONS_READ_ANY = "executions:read:any"
     APPROVALS_READ_ANY = "approvals:read:any"
     TOOLS_MANAGE = "tools:manage"
+    TASKS_READ_ANY = "tasks:read:any"
 
     # Super-admin permissions
     USERS_MANAGE_ROLES = "users:manage_roles"
@@ -66,6 +75,7 @@ class PermissionCode(StrEnum):
     SYSTEM_MANAGE = "system:manage"
     APPROVALS_CANCEL_ANY = "approvals:cancel:any"
     SANDBOX_MANAGE = "sandbox:manage"
+    AGENTS_MANAGE_SYSTEM = "agents:manage:system"
 
 
 PERMISSION_METADATA: dict[PermissionCode, tuple[str, str, str]] = {
@@ -108,6 +118,16 @@ PERMISSION_METADATA: dict[PermissionCode, tuple[str, str, str]] = {
         "bridge",
         "connect",
     ),
+    PermissionCode.TASKS_CREATE: ("Create and plan new autonomous tasks", "tasks", "create"),
+    PermissionCode.TASKS_READ_OWN: ("View own tasks, plans, steps, and events", "tasks", "read"),
+    PermissionCode.TASKS_UPDATE_OWN: ("Update own tasks", "tasks", "update"),
+    PermissionCode.TASKS_CANCEL_OWN: ("Cancel own tasks", "tasks", "cancel"),
+    PermissionCode.AGENTS_READ: ("Discover built-in and owned agent definitions", "agents", "read"),
+    PermissionCode.AGENTS_MANAGE_OWN: (
+        "Create, version, and validate own custom or dynamic agents",
+        "agents",
+        "manage",
+    ),
     PermissionCode.USERS_LIST: ("List user accounts", "users", "list"),
     PermissionCode.USERS_READ: ("View user account details", "users", "read"),
     PermissionCode.USERS_UPDATE_STATUS: ("Update user account status", "users", "update_status"),
@@ -134,6 +154,11 @@ PERMISSION_METADATA: dict[PermissionCode, tuple[str, str, str]] = {
         "read_any",
     ),
     PermissionCode.TOOLS_MANAGE: ("Enable or disable tool versions", "tools", "manage"),
+    PermissionCode.TASKS_READ_ANY: (
+        "View any user's tasks, plans, and events",
+        "tasks",
+        "read_any",
+    ),
     PermissionCode.USERS_MANAGE_ROLES: ("Assign and remove user roles", "users", "manage_roles"),
     PermissionCode.USERS_DELETE: ("Delete or anonymize user accounts", "users", "delete"),
     PermissionCode.ROLES_MANAGE: ("Manage role definitions and permissions", "roles", "manage"),
@@ -151,6 +176,11 @@ PERMISSION_METADATA: dict[PermissionCode, tuple[str, str, str]] = {
         "Manage isolated sandbox configuration and health",
         "sandbox",
         "manage",
+    ),
+    PermissionCode.AGENTS_MANAGE_SYSTEM: (
+        "Manage built-in and system agent definitions",
+        "agents",
+        "manage_system",
     ),
 }
 
@@ -175,6 +205,12 @@ _USER_PERMS: frozenset[PermissionCode] = frozenset(
         PermissionCode.WORKSPACES_MANAGE_OWN,
         PermissionCode.ARTIFACTS_READ_OWN,
         PermissionCode.BRIDGE_CONNECT_OWN,
+        PermissionCode.TASKS_CREATE,
+        PermissionCode.TASKS_READ_OWN,
+        PermissionCode.TASKS_UPDATE_OWN,
+        PermissionCode.TASKS_CANCEL_OWN,
+        PermissionCode.AGENTS_READ,
+        PermissionCode.AGENTS_MANAGE_OWN,
     }
 )
 
@@ -190,6 +226,7 @@ _ADMIN_ONLY_PERMS: frozenset[PermissionCode] = frozenset(
         PermissionCode.EXECUTIONS_READ_ANY,
         PermissionCode.APPROVALS_READ_ANY,
         PermissionCode.TOOLS_MANAGE,
+        PermissionCode.TASKS_READ_ANY,
     }
 )
 
@@ -201,6 +238,7 @@ _SUPER_ADMIN_ONLY_PERMS: frozenset[PermissionCode] = frozenset(
         PermissionCode.SYSTEM_MANAGE,
         PermissionCode.APPROVALS_CANCEL_ANY,
         PermissionCode.SANDBOX_MANAGE,
+        PermissionCode.AGENTS_MANAGE_SYSTEM,
     }
 )
 

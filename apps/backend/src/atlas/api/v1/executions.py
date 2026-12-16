@@ -38,6 +38,7 @@ from atlas.execution.schemas import (
 from atlas.execution.service import ExecutionMetadata, ExecutionRuntimeService
 from atlas.rbac.dependencies import require_permissions
 from atlas.rbac.permissions import PermissionCode
+from atlas.tasks.service import TaskOrchestratorService
 from atlas.tools.registry import ToolRegistry
 
 router = APIRouter(prefix="/executions", tags=["executions"])
@@ -129,6 +130,7 @@ async def cancel_execution(
     auth: AuthContext = Depends(require_permissions(PermissionCode.EXECUTIONS_CANCEL_OWN)),
     db: AsyncSession = Depends(get_db_session),
     settings: Settings = Depends(get_app_settings),
+    registry: ToolRegistry = Depends(get_tool_registry),
     bridge_manager: BridgeConnectionManager = Depends(get_bridge_manager),
 ) -> ExecutionResponse:
     req_meta = extract_request_metadata(request, settings=settings)
@@ -144,6 +146,15 @@ async def cancel_execution(
             ip_address=req_meta.ip_address, user_agent=req_meta.user_agent
         ),
     )
+    if cancelled.task_id is not None:
+        await TaskOrchestratorService.sync_execution_result(
+            db,
+            execution_id=cancelled.id,
+            settings=settings,
+            tool_registry=registry,
+            bridge_manager=bridge_manager,
+            redis=redis,
+        )
     return ExecutionResponse.model_validate(cancelled)
 
 

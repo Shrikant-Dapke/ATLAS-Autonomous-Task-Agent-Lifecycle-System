@@ -70,6 +70,7 @@ class LLMProvider(ABC):
     """Abstract interface implemented by all ATLAS LLM provider adapters."""
 
     provider_name: str
+    deployment_scope: Literal["local", "cloud", "test", "unknown"] = "unknown"
 
     @abstractmethod
     async def generate(self, request: LLMRequest) -> LLMResponse:
