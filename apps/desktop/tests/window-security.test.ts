@@ -4,12 +4,15 @@ import {
   DESKTOP_TRANSPORT_HEADER,
   MAX_API_BODY_BYTES,
   MAX_API_RESPONSE_BYTES,
+  buildInternalMainApiUrl,
   buildValidatedApiUrl,
   getSecureWebPreferences,
   isAllowedExternalUrl,
   isAllowedNavigationUrl,
   isTrustedSenderFrameUrl,
   validateApiRequest,
+  validateRootPathHash,
+  validateWorkspaceAccessMode,
 } from "../src/main/window-security";
 
 describe("Electron window security hardening", () => {
@@ -149,6 +152,7 @@ describe("Desktop IPC API proxy validation (dual pre/post-normalization + deskto
     expect(() => validateApiRequest({ method: "GET", path: "https://evil.com/steal" })).toThrow();
     expect(() => validateApiRequest({ method: "GET", path: "//evil.com/steal" })).toThrow();
     expect(() => validateApiRequest({ method: "GET", path: "/admin/secrets" })).toThrow();
+    expect(() => validateApiRequest({ method: "POST", path: "/bridge/ticket", body: "{}" })).toThrow();
     expect(() => validateApiRequest({ method: "PUT", path: "/auth/me" })).toThrow();
 
     for (const forbiddenHeader of [
@@ -182,5 +186,38 @@ describe("Desktop IPC API proxy validation (dual pre/post-normalization + deskto
         body: "x".repeat(MAX_API_BODY_BYTES + 1),
       }),
     ).toThrow();
+  });
+
+  it("validates workspace accessMode and 64-char hex rootPathHash IPC inputs", () => {
+    expect(validateWorkspaceAccessMode(undefined)).toBe("read_only");
+    expect(validateWorkspaceAccessMode("read_only")).toBe("read_only");
+    expect(validateWorkspaceAccessMode("read_write")).toBe("read_write");
+    for (const invalidMode of ["admin", "rw", "", null, 123, {}]) {
+      expect(() => validateWorkspaceAccessMode(invalidMode)).toThrow();
+    }
+
+    const upperHash = "ABCDEF0123456789".repeat(4);
+    expect(validateRootPathHash(upperHash)).toBe(upperHash.toLowerCase());
+    for (const invalidHash of ["", "abc", "../etc/passwd", "z".repeat(64), null, 42]) {
+      expect(() => validateRootPathHash(invalidHash)).toThrow();
+    }
+  });
+
+  it("allows /devices and /bridge/ticket via buildInternalMainApiUrl while keeping renderer IPC blocked", () => {
+    expect(buildInternalMainApiUrl("http://localhost:8000/api/v1", "/devices")).toBe(
+      "http://localhost:8000/api/v1/devices",
+    );
+    expect(buildInternalMainApiUrl("http://localhost:8000/api/v1", "/bridge/ticket")).toBe(
+      "http://localhost:8000/api/v1/bridge/ticket",
+    );
+    expect(() =>
+      buildInternalMainApiUrl("http://localhost:8000/api/v1", "/admin" as "/devices"),
+    ).toThrow();
+    expect(() =>
+      buildInternalMainApiUrl("http://localhost:8000/api/v1", "/bridge/ticket/../admin" as "/bridge/ticket"),
+    ).toThrow();
+    // Renderer IPC proxy MUST still block /bridge/ticket
+    expect(() => validateApiRequest({ method: "POST", path: "/bridge/ticket", body: "{}" })).toThrow();
+    expect(() => buildValidatedApiUrl("http://localhost:8000/api/v1", "/bridge/ticket")).toThrow();
   });
 });

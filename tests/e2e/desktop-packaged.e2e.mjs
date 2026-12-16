@@ -165,6 +165,26 @@ async function main() {
     });
     await page.getByText(email).waitFor({ timeout: 10_000 });
 
+    // M3 Wave 3: Verify minimal Local Execution Bridge panel renders with disconnected state
+    await page.getByRole("heading", { name: "Local Execution Bridge" }).waitFor({ timeout: 10_000 });
+    const bridgeState = await page.getByTestId("bridge-status-state").textContent();
+    assert.equal(bridgeState?.trim(), "disconnected");
+
+    // Security Probe 6: /bridge/ticket remains blocked from renderer IPC proxy
+    const ticketProxyRejected = await page.evaluate(async () => {
+      try {
+        await window.atlasDesktop.apiRequest({
+          method: "POST",
+          path: "/bridge/ticket",
+          body: "{}",
+        });
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    assert.equal(ticketProxyRejected, true, "/bridge/ticket must remain blocked from renderer IPC");
+
     // Rotate Token (/auth/desktop/refresh)
     await page.getByRole("button", { name: "Rotate Token" }).click();
     await page.getByText("Desktop session token rotated.").waitFor({ timeout: 15_000 });

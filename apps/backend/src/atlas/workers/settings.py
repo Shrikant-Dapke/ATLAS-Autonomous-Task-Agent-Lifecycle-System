@@ -2,10 +2,17 @@
 
 from typing import Any
 
+from arq import cron
 from arq.connections import RedisSettings
 
+from atlas.bridge.manager import BridgeConnectionManager
 from atlas.core.config import get_settings
 from atlas.core.logging import configure_logging, get_logger
+from atlas.db.redis import close_redis, init_redis
+from atlas.db.session import close_db, init_db
+from atlas.execution.artifacts import ArtifactStore
+from atlas.tools.registry import ToolRegistry
+from atlas.workers.jobs import execute_tool_job, expire_approvals_job
 
 logger = get_logger(__name__)
 
@@ -17,14 +24,29 @@ async def health_ping_job(ctx: dict[str, Any], payload: str = "ping") -> dict[st
 
 
 async def on_startup(ctx: dict[str, Any]) -> None:
-    """Worker startup hook."""
+    """Worker startup hook initializing lazy DB/Redis pools and M3 runtime dependencies."""
     settings = get_settings()
     configure_logging(settings.log_level)
+    _, session_factory = init_db(settings.database_url)
+    redis_client = init_redis(settings.redis_url)
+    bridge_manager = BridgeConnectionManager(
+        presence_ttl_seconds=settings.bridge_presence_ttl_seconds
+    )
+    ctx["settings"] = settings
+    ctx["session_factory"] = session_factory
+    ctx["redis"] = redis_client
+    ctx["bridge_manager"] = bridge_manager
+    ctx["tool_registry"] = ToolRegistry(bridge_manager=bridge_manager)
+    ctx["artifact_store"] = ArtifactStore(
+        settings.artifacts_dir, max_bytes=settings.artifact_max_bytes
+    )
     logger.info("arq_worker_started", env=settings.app_env)
 
 
 async def on_shutdown(ctx: dict[str, Any]) -> None:
     """Worker shutdown hook."""
+    await close_redis()
+    await close_db()
     logger.info("arq_worker_stopped")
 
 
@@ -37,7 +59,8 @@ def build_redis_settings(redis_url: str | None = None) -> RedisSettings:
 class WorkerSettings:
     """ARQ worker entrypoint: `arq atlas.workers.settings.WorkerSettings`."""
 
-    functions = [health_ping_job]
+    functions = [health_ping_job, execute_tool_job, expire_approvals_job]
+    cron_jobs = [cron(expire_approvals_job, second=0)]
     on_startup = on_startup
     on_shutdown = on_shutdown
     redis_settings = build_redis_settings()

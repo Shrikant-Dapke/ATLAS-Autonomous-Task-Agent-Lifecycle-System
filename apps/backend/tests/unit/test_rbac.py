@@ -19,8 +19,17 @@ from atlas.rbac.service import RBACService
 
 def test_rbac_permission_matrix_and_hierarchy() -> None:
     # Every defined PermissionCode must have metadata and belong to SUPER_ADMIN
+    assert len(PermissionCode) == 35
     assert set(PERMISSION_METADATA.keys()) == set(PermissionCode)
     assert ROLE_PERMISSIONS[RoleName.SUPER_ADMIN] == frozenset(PermissionCode)
+
+    # D4: Owner-only approvals (no cross-user approve permission exists)
+    all_perm_values = {p.value for p in PermissionCode}
+    assert "approvals:approve:any" not in all_perm_values
+    assert "approvals:decide:any" not in all_perm_values
+    assert PermissionCode.APPROVALS_CANCEL_ANY in ROLE_PERMISSIONS[RoleName.SUPER_ADMIN]
+    assert PermissionCode.APPROVALS_CANCEL_ANY not in ROLE_PERMISSIONS[RoleName.ADMIN]
+    assert PermissionCode.APPROVALS_DECIDE_OWN in ROLE_PERMISSIONS[RoleName.USER]
 
     # Strict monotonic subset: USER < ADMIN < SUPER_ADMIN
     assert ROLE_PERMISSIONS[RoleName.USER] < ROLE_PERMISSIONS[RoleName.ADMIN]

@@ -153,6 +153,81 @@ class ServiceUnavailableError(AtlasError):
         )
 
 
+class PolicyDeniedError(AtlasError):
+    def __init__(
+        self,
+        message: str = "Action denied by autonomy policy",
+        code: str = "POLICY_DENIED",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(
+            code=code,
+            message=message,
+            status_code=status.HTTP_403_FORBIDDEN,
+            details=details,
+        )
+
+
+class ExecutionTimeoutError(AtlasError):
+    def __init__(
+        self,
+        message: str = "Tool execution exceeded timeout limit",
+        code: str = "EXECUTION_TIMEOUT",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(
+            code=code,
+            message=message,
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            details=details,
+        )
+
+
+class BridgeUnavailableError(AtlasError):
+    def __init__(
+        self,
+        message: str = "Required local desktop device is offline or unavailable",
+        code: str = "LOCAL_DEVICE_OFFLINE",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(
+            code=code,
+            message=message,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            details=details,
+        )
+
+
+class SandboxUnavailableError(AtlasError):
+    def __init__(
+        self,
+        message: str = "Isolated sandbox execution runtime is unavailable",
+        code: str = "SANDBOX_UNAVAILABLE",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(
+            code=code,
+            message=message,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            details=details,
+        )
+
+
+class ToolProviderUnavailableError(AtlasError):
+    def __init__(
+        self,
+        message: str = "Required external tool provider or driver is unavailable",
+        code: str = "TOOL_PROVIDER_UNAVAILABLE",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(
+            code=code,
+            message=message,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            details=details,
+        )
+
+
 def build_error_payload(
     code: str,
     message: str,

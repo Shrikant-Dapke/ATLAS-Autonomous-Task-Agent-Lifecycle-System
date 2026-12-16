@@ -1,0 +1,23 @@
+FROM python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    MPLBACKEND=Agg \
+    MPLCONFIGDIR=/tmp/matplotlib \
+    HOME=/tmp
+
+RUN pip install --no-cache-dir \
+        pandas==2.2.3 \
+        numpy==2.2.3 \
+        matplotlib==3.10.1 && \
+    mkdir -p /opt/atlas /workspace /tmp && \
+    rm -f /usr/bin/curl /usr/bin/wget /usr/bin/nc /bin/nc /usr/bin/ssh /usr/bin/sudo
+
+COPY python_runner.py /opt/atlas/python_runner.py
+RUN chmod 0555 /opt/atlas/python_runner.py
+
+WORKDIR /workspace
+USER 65534:65534
+
+CMD ["python", "-I", "/opt/atlas/python_runner.py"]

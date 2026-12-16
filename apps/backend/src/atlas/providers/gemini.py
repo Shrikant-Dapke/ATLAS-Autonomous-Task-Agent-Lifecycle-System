@@ -8,6 +8,7 @@ from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 from pydantic import ValidationError as PydanticValidationError
 
+from atlas.core.config import DEFAULT_GEMINI_MODEL
 from atlas.providers.base import (
     EmbeddingResponse,
     LLMProvider,
@@ -34,7 +35,7 @@ class GeminiAdapter(LLMProvider):
         self,
         *,
         api_key: str,
-        default_model: str = "gemini-2.5-flash",
+        default_model: str = DEFAULT_GEMINI_MODEL,
         embedding_model: str = "text-embedding-004",
         client: Any | None = None,
     ) -> None:

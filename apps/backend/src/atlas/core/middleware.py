@@ -14,7 +14,17 @@ from atlas.core.logging import get_logger
 logger = get_logger(__name__)
 
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-_NO_STORE_PREFIXES = ("/api/v1/auth", "/api/v1/users", "/api/v1/admin")
+_NO_STORE_PREFIXES = (
+    "/api/v1/auth",
+    "/api/v1/users",
+    "/api/v1/admin",
+    "/api/v1/tools",
+    "/api/v1/executions",
+    "/api/v1/approvals",
+    "/api/v1/devices",
+    "/api/v1/workspaces",
+    "/api/v1/bridge",
+)
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):

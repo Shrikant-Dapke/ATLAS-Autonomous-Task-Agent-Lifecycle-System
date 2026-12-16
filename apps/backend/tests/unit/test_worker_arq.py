@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 
+from atlas.workers.jobs import execute_tool_job, expire_approvals_job
 from atlas.workers.settings import (
     WorkerSettings,
     build_redis_settings,
@@ -17,6 +18,9 @@ from atlas.workers.settings import (
 async def test_arq_worker_lifecycle_hooks_and_health_job() -> None:
     ctx: dict[str, Any] = {}
     await on_startup(ctx)
+    assert "tool_registry" in ctx
+    assert "bridge_manager" in ctx
+    assert "artifact_store" in ctx
     res = await health_ping_job(ctx, payload="cycle2")
     assert res == {"status": "ok", "echo": "cycle2"}
     await on_shutdown(ctx)
@@ -26,3 +30,5 @@ async def test_arq_worker_lifecycle_hooks_and_health_job() -> None:
     assert redis_settings.port == 6379
     assert redis_settings.database == 2
     assert health_ping_job in WorkerSettings.functions
+    assert execute_tool_job in WorkerSettings.functions
+    assert expire_approvals_job in WorkerSettings.functions

@@ -75,6 +75,7 @@ def test_settings(tmp_path: Path) -> Settings:
         google_client_secret="test-google-client-secret",
         google_redirect_uri="http://localhost:3000/auth/callback/google",
         gemini_api_key="test-gemini-key",
+        artifacts_dir=str(tmp_path / "artifacts"),
     )
 
 

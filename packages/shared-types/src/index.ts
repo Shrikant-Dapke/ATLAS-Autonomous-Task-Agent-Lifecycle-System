@@ -277,3 +277,235 @@ export interface ChangePasswordRequest {
   current_password?: string;
   new_password: string;
 }
+
+// =============================================================================
+// Milestone 3 — Tools, Execution Engine, Approvals, Policy & Desktop Bridge
+// =============================================================================
+
+export type RiskClass = "low" | "medium" | "high" | "critical";
+export type ExecutionTarget = "remote" | "sandbox_python" | "sandbox_terminal" | "local_desktop";
+export type DataClassification = "public" | "internal" | "confidential" | "local_private";
+export type ExecutionStatus =
+  | "created"
+  | "evaluating"
+  | "awaiting_approval"
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "denied"
+  | "cancelled"
+  | "timed_out"
+  | "expired";
+export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired" | "cancelled";
+export type PolicyDecisionType = "allow" | "require_approval" | "deny";
+export type DeviceStatus = "offline" | "online" | "revoked";
+export type WorkspaceAccessMode = "read_only" | "read_write";
+
+export interface ToolDefinitionItem {
+  id: string | null;
+  name: string;
+  version: string;
+  display_name: string;
+  description: string;
+  category: string;
+  input_schema: Record<string, unknown>;
+  output_schema: Record<string, unknown>;
+  schema_hash: string;
+  default_risk_class: RiskClass;
+  allowed_targets: ExecutionTarget[];
+  default_target: ExecutionTarget;
+  required_permissions: string[];
+  timeout_seconds: number;
+  max_timeout_seconds: number;
+  max_output_bytes: number;
+  requires_workspace: boolean;
+  supports_cancellation: boolean;
+  network_access: boolean;
+  is_prohibited_autonomous: boolean;
+  is_enabled: boolean;
+  updated_at: string | null;
+}
+
+export interface ToolListResponse {
+  items: ToolDefinitionItem[];
+  total: number;
+}
+
+export interface UpdateToolEnabledRequest {
+  is_enabled: boolean;
+}
+
+export interface CreateExecutionRequest {
+  tool_name: string;
+  tool_version?: string | null;
+  arguments?: Record<string, unknown>;
+  execution_target?: ExecutionTarget | null;
+  device_id?: string | null;
+  workspace_id?: string | null;
+  autonomy_level?: AutonomyLevel | null;
+  data_classification?: DataClassification;
+  timeout_seconds?: number | null;
+  idempotency_key?: string | null;
+  approval_ttl_seconds?: number | null;
+  task_id?: string | null;
+  step_id?: string | null;
+  agent_version_id?: string | null;
+}
+
+export interface ExecutionSummary {
+  id: string;
+  user_id: string;
+  task_id: string | null;
+  step_id: string | null;
+  agent_version_id: string | null;
+  tool_name: string;
+  tool_version: string;
+  execution_location: string;
+  device_id: string | null;
+  workspace_id: string | null;
+  status: ExecutionStatus | string;
+  autonomy_level: AutonomyLevel | string;
+  data_classification: DataClassification | string;
+  risk_class: RiskClass | string;
+  attempt: number;
+  idempotency_key: string | null;
+  input_hash: string;
+  input_redacted_json: Record<string, unknown>;
+  output_json: Record<string, unknown> | null;
+  error_json: Record<string, unknown> | null;
+  timeout_seconds: number;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ToolInvocationItem {
+  id: string;
+  execution_id: string;
+  attempt: number;
+  tool_name: string;
+  tool_version: string;
+  execution_location: string;
+  input_hash: string;
+  status: string;
+  exit_code: number | null;
+  output_bytes: number;
+  duration_ms: number | null;
+  error_code: string | null;
+  created_at: string;
+}
+
+export interface ExecutionArtifactItem {
+  id: string;
+  execution_id: string;
+  filename: string;
+  media_type: string;
+  sha256: string;
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface PolicyDecisionItem {
+  id: string;
+  execution_id: string;
+  user_id: string;
+  policy_version: string;
+  decision: PolicyDecisionType | string;
+  risk_class: RiskClass | string;
+  resolved_target: ExecutionTarget | string;
+  action_hash: string;
+  reason_codes: string[];
+  context_snapshot_json: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface ApprovalItem {
+  id: string;
+  execution_id: string;
+  user_id: string;
+  request_sequence: number;
+  action_hash: string;
+  action_summary_json: Record<string, unknown>;
+  risk_class: RiskClass | string;
+  status: ApprovalStatus | string;
+  requested_at: string;
+  expires_at: string;
+  decided_at: string | null;
+  decided_by: string | null;
+  decision_reason: string | null;
+  consumed_at: string | null;
+  consumed_by_attempt: number | null;
+}
+
+export interface ExecutionDetailResponse {
+  execution: ExecutionSummary;
+  invocations: ToolInvocationItem[];
+  artifacts: ExecutionArtifactItem[];
+  policy_decisions: PolicyDecisionItem[];
+  approvals: ApprovalItem[];
+}
+
+export interface PaginatedExecutionsResponse {
+  items: ExecutionSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface PaginatedApprovalsResponse {
+  items: ApprovalItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface EnrollDeviceRequest {
+  name: string;
+  platform: "windows" | "macos" | "linux";
+  public_key: string;
+}
+
+export interface DeviceItem {
+  id: string;
+  user_id: string;
+  name: string;
+  platform: string;
+  key_fingerprint: string;
+  status: DeviceStatus | string;
+  last_seen_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+export interface RegisterWorkspaceRequest {
+  device_id: string;
+  label: string;
+  root_path_hash: string;
+  display_path: string;
+  access_mode?: WorkspaceAccessMode;
+}
+
+export interface WorkspaceItem {
+  id: string;
+  user_id: string;
+  device_id: string;
+  label: string;
+  root_path_hash: string;
+  display_path: string;
+  access_mode: WorkspaceAccessMode | string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface BridgeTicketRequest {
+  device_id: string;
+}
+
+export interface BridgeTicketResponse {
+  ticket: string;
+  expires_in: number;
+  device_id: string;
+}
+

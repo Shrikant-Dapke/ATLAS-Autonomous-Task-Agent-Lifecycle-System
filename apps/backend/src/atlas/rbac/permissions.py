@@ -35,6 +35,18 @@ class PermissionCode(StrEnum):
     ACCOUNT_DEACTIVATE_OWN = "account:deactivate:own"
     ACCOUNT_DELETE_OWN = "account:delete:own"
 
+    # M3 user-owned tool, execution, approval, device, workspace & bridge permissions
+    TOOLS_READ = "tools:read"
+    TOOLS_EXECUTE = "tools:execute"
+    EXECUTIONS_READ_OWN = "executions:read:own"
+    EXECUTIONS_CANCEL_OWN = "executions:cancel:own"
+    APPROVALS_READ_OWN = "approvals:read:own"
+    APPROVALS_DECIDE_OWN = "approvals:decide:own"
+    DEVICES_MANAGE_OWN = "devices:manage:own"
+    WORKSPACES_MANAGE_OWN = "workspaces:manage:own"
+    ARTIFACTS_READ_OWN = "artifacts:read:own"
+    BRIDGE_CONNECT_OWN = "bridge:connect:own"
+
     # Admin permissions
     USERS_LIST = "users:list"
     USERS_READ = "users:read"
@@ -43,12 +55,17 @@ class PermissionCode(StrEnum):
     ROLES_READ = "roles:read"
     AUDIT_READ = "audit:read"
     SECURITY_EVENTS_READ_ANY = "security_events:read:any"
+    EXECUTIONS_READ_ANY = "executions:read:any"
+    APPROVALS_READ_ANY = "approvals:read:any"
+    TOOLS_MANAGE = "tools:manage"
 
     # Super-admin permissions
     USERS_MANAGE_ROLES = "users:manage_roles"
     USERS_DELETE = "users:delete"
     ROLES_MANAGE = "roles:manage"
     SYSTEM_MANAGE = "system:manage"
+    APPROVALS_CANCEL_ANY = "approvals:cancel:any"
+    SANDBOX_MANAGE = "sandbox:manage"
 
 
 PERMISSION_METADATA: dict[PermissionCode, tuple[str, str, str]] = {
@@ -65,6 +82,32 @@ PERMISSION_METADATA: dict[PermissionCode, tuple[str, str, str]] = {
     ),
     PermissionCode.ACCOUNT_DEACTIVATE_OWN: ("Deactivate own account", "account", "deactivate"),
     PermissionCode.ACCOUNT_DELETE_OWN: ("Request deletion of own account", "account", "delete"),
+    PermissionCode.TOOLS_READ: ("Discover available tools and schemas", "tools", "read"),
+    PermissionCode.TOOLS_EXECUTE: ("Submit tool executions", "tools", "execute"),
+    PermissionCode.EXECUTIONS_READ_OWN: ("View own tool executions", "executions", "read"),
+    PermissionCode.EXECUTIONS_CANCEL_OWN: ("Cancel own tool executions", "executions", "cancel"),
+    PermissionCode.APPROVALS_READ_OWN: ("View own execution approvals", "approvals", "read"),
+    PermissionCode.APPROVALS_DECIDE_OWN: (
+        "Approve or reject own pending execution approvals",
+        "approvals",
+        "decide",
+    ),
+    PermissionCode.DEVICES_MANAGE_OWN: (
+        "Enroll, inspect, and revoke own desktop devices",
+        "devices",
+        "manage",
+    ),
+    PermissionCode.WORKSPACES_MANAGE_OWN: (
+        "Authorize and remove own local workspaces",
+        "workspaces",
+        "manage",
+    ),
+    PermissionCode.ARTIFACTS_READ_OWN: ("Download own execution artifacts", "artifacts", "read"),
+    PermissionCode.BRIDGE_CONNECT_OWN: (
+        "Connect own desktop device to the execution bridge",
+        "bridge",
+        "connect",
+    ),
     PermissionCode.USERS_LIST: ("List user accounts", "users", "list"),
     PermissionCode.USERS_READ: ("View user account details", "users", "read"),
     PermissionCode.USERS_UPDATE_STATUS: ("Update user account status", "users", "update_status"),
@@ -80,12 +123,33 @@ PERMISSION_METADATA: dict[PermissionCode, tuple[str, str, str]] = {
         "security_events",
         "read_any",
     ),
+    PermissionCode.EXECUTIONS_READ_ANY: (
+        "View any user's execution records",
+        "executions",
+        "read_any",
+    ),
+    PermissionCode.APPROVALS_READ_ANY: (
+        "View any user's approval metadata",
+        "approvals",
+        "read_any",
+    ),
+    PermissionCode.TOOLS_MANAGE: ("Enable or disable tool versions", "tools", "manage"),
     PermissionCode.USERS_MANAGE_ROLES: ("Assign and remove user roles", "users", "manage_roles"),
     PermissionCode.USERS_DELETE: ("Delete or anonymize user accounts", "users", "delete"),
     PermissionCode.ROLES_MANAGE: ("Manage role definitions and permissions", "roles", "manage"),
     PermissionCode.SYSTEM_MANAGE: (
         "Manage system-wide administrative configuration",
         "system",
+        "manage",
+    ),
+    PermissionCode.APPROVALS_CANCEL_ANY: (
+        "Cancel pending approvals across users",
+        "approvals",
+        "cancel_any",
+    ),
+    PermissionCode.SANDBOX_MANAGE: (
+        "Manage isolated sandbox configuration and health",
+        "sandbox",
         "manage",
     ),
 }
@@ -101,6 +165,16 @@ _USER_PERMS: frozenset[PermissionCode] = frozenset(
         PermissionCode.SECURITY_EVENTS_READ_OWN,
         PermissionCode.ACCOUNT_DEACTIVATE_OWN,
         PermissionCode.ACCOUNT_DELETE_OWN,
+        PermissionCode.TOOLS_READ,
+        PermissionCode.TOOLS_EXECUTE,
+        PermissionCode.EXECUTIONS_READ_OWN,
+        PermissionCode.EXECUTIONS_CANCEL_OWN,
+        PermissionCode.APPROVALS_READ_OWN,
+        PermissionCode.APPROVALS_DECIDE_OWN,
+        PermissionCode.DEVICES_MANAGE_OWN,
+        PermissionCode.WORKSPACES_MANAGE_OWN,
+        PermissionCode.ARTIFACTS_READ_OWN,
+        PermissionCode.BRIDGE_CONNECT_OWN,
     }
 )
 
@@ -113,6 +187,9 @@ _ADMIN_ONLY_PERMS: frozenset[PermissionCode] = frozenset(
         PermissionCode.ROLES_READ,
         PermissionCode.AUDIT_READ,
         PermissionCode.SECURITY_EVENTS_READ_ANY,
+        PermissionCode.EXECUTIONS_READ_ANY,
+        PermissionCode.APPROVALS_READ_ANY,
+        PermissionCode.TOOLS_MANAGE,
     }
 )
 
@@ -122,6 +199,8 @@ _SUPER_ADMIN_ONLY_PERMS: frozenset[PermissionCode] = frozenset(
         PermissionCode.USERS_DELETE,
         PermissionCode.ROLES_MANAGE,
         PermissionCode.SYSTEM_MANAGE,
+        PermissionCode.APPROVALS_CANCEL_ANY,
+        PermissionCode.SANDBOX_MANAGE,
     }
 )
 

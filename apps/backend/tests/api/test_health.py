@@ -52,6 +52,7 @@ async def test_ready_isolates_app_state_from_global_singletons_and_sanitizes_pro
             jwt_secret_key="prod-secret-key-with-high-entropy-0123456789abcdef",
             rate_limit_enabled=True,
             rate_limit_hmac_key="prod-hmac-secret-key-with-entropy-0123456789",
+            execution_input_encryption_key="prod-unique-exec-enc-key-at-least-32-bytes-long",
             cookie_secure=True,
             cors_origins=["https://app.atlas.example.com"],
             frontend_url="https://app.atlas.example.com",

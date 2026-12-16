@@ -129,6 +129,20 @@ export function isAllowedApiSubPath(pathOnly: string): boolean {
   if (pathOnly === "/auth/oauth/identities" || pathOnly.startsWith("/auth/oauth/identities/")) {
     return true;
   }
+  if (
+    pathOnly === "/tools" ||
+    pathOnly.startsWith("/tools/") ||
+    pathOnly === "/executions" ||
+    pathOnly.startsWith("/executions/") ||
+    pathOnly === "/approvals" ||
+    pathOnly.startsWith("/approvals/") ||
+    pathOnly === "/devices" ||
+    pathOnly.startsWith("/devices/") ||
+    pathOnly === "/workspaces" ||
+    pathOnly.startsWith("/workspaces/")
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -239,5 +253,53 @@ export function buildValidatedApiUrl(apiBaseUrl: string, validatedPath: string):
     throw new Error(`Disallowed normalized API path: ${normalizedSubPath}`);
   }
 
+  return target.toString();
+}
+
+export function validateWorkspaceAccessMode(raw: unknown): "read_only" | "read_write" {
+  if (raw === undefined) {
+    return "read_only";
+  }
+  if (raw === "read_only" || raw === "read_write") {
+    return raw;
+  }
+  throw new Error("Invalid workspace access mode");
+}
+
+const ROOT_PATH_HASH_RE = /^[a-f0-9]{64}$/i;
+
+export function validateRootPathHash(raw: unknown): string {
+  if (typeof raw !== "string" || !ROOT_PATH_HASH_RE.test(raw)) {
+    throw new Error("Invalid workspace root_path_hash");
+  }
+  return raw.toLowerCase();
+}
+
+const INTERNAL_MAIN_API_PATHS = new Set<string>(["/devices", "/bridge/ticket"]);
+
+export function buildInternalMainApiUrl(
+  apiBaseUrl: string,
+  subPath: "/devices" | "/bridge/ticket",
+): string {
+  if (!INTERNAL_MAIN_API_PATHS.has(subPath) || PRE_NORMALIZATION_FORBIDDEN_RE.test(subPath)) {
+    throw new Error(`Disallowed internal main API path: ${String(subPath)}`);
+  }
+  const normalizedBaseUrl = apiBaseUrl.replace(/\/+$/, "");
+  const base = new URL(normalizedBaseUrl);
+  if (base.protocol !== "http:" && base.protocol !== "https:") {
+    throw new Error("Invalid backend API base URL protocol");
+  }
+  const target = new URL(`${base.toString()}${subPath}`);
+  const basePath = base.pathname.replace(/\/+$/, "");
+  if (
+    target.origin !== base.origin ||
+    target.protocol !== base.protocol ||
+    target.hash !== "" ||
+    target.username !== "" ||
+    target.password !== "" ||
+    target.pathname !== `${basePath}${subPath}`
+  ) {
+    throw new Error("Internal main API URL normalization check failed");
+  }
   return target.toString();
 }

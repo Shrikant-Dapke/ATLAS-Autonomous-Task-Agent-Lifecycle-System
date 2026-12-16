@@ -47,6 +47,17 @@ EXPECTED_M2_TABLES = {
     "account_security_events",
 }
 
+EXPECTED_M3_TABLES = {
+    "tool_definitions",
+    "devices",
+    "user_workspaces",
+    "executions",
+    "policy_decisions",
+    "approvals",
+    "tool_invocations",
+    "execution_artifacts",
+}
+
 
 @pytest.mark.integration
 @pytest.mark.asyncio
@@ -71,12 +82,14 @@ async def test_real_postgres_connectivity_m1_tables_and_pgvector() -> None:
                     )
                 )
             ).scalars().all()
-            assert (EXPECTED_M1_TABLES | EXPECTED_M2_TABLES).issubset(set(rows))
+            assert (EXPECTED_M1_TABLES | EXPECTED_M2_TABLES | EXPECTED_M3_TABLES).issubset(
+                set(rows)
+            )
 
             alembic_ver = (
                 await conn.execute(sa.text("SELECT version_num FROM alembic_version"))
             ).scalar_one()
-            assert alembic_ver == "0002_m2_rbac_user_management"
+            assert alembic_ver == "0003_m3_tools_execution_engine"
 
             role_names = set(
                 (await conn.execute(sa.text("SELECT name FROM roles"))).scalars().all()
@@ -85,7 +98,7 @@ async def test_real_postgres_connectivity_m1_tables_and_pgvector() -> None:
             perm_count = (
                 await conn.execute(sa.text("SELECT count(*) FROM permissions"))
             ).scalar_one()
-            assert perm_count == 20
+            assert perm_count == 35
 
             available = (
                 await conn.execute(
@@ -380,7 +393,13 @@ async def test_real_postgres_m1_to_m2_upgrade_and_clean_roundtrip() -> None:
                 ).scalar_one()
                 assert pref_count == 2
 
-            # 3) Downgrade M2 -> M1 -> base -> head on PostgreSQL
+            # 3) Downgrade M3 -> M2 -> M1 -> base -> head on PostgreSQL
+            await asyncio.to_thread(command.downgrade, cfg, "0002_m2_rbac_user_management")
+            async with temp_engine.connect() as conn:
+                m2_perm_count = (
+                    await conn.execute(sa.text("SELECT count(*) FROM permissions"))
+                ).scalar_one()
+                assert m2_perm_count == 20
             await asyncio.to_thread(command.downgrade, cfg, "0001_m1_foundation_auth")
             await asyncio.to_thread(command.downgrade, cfg, "base")
             await asyncio.to_thread(command.upgrade, cfg, "head")
@@ -397,7 +416,13 @@ async def test_real_postgres_m1_to_m2_upgrade_and_clean_roundtrip() -> None:
                     .scalars()
                     .all()
                 )
-                assert (EXPECTED_M1_TABLES | EXPECTED_M2_TABLES).issubset(tables)
+                assert (
+                    EXPECTED_M1_TABLES | EXPECTED_M2_TABLES | EXPECTED_M3_TABLES
+                ).issubset(tables)
+                m3_perm_count = (
+                    await conn.execute(sa.text("SELECT count(*) FROM permissions"))
+                ).scalar_one()
+                assert m3_perm_count == 35
         finally:
             await temp_engine.dispose()
     finally:
@@ -412,3 +437,334 @@ async def test_real_postgres_m1_to_m2_upgrade_and_clean_roundtrip() -> None:
             )
             await autocommit_conn.execute(sa.text(f'DROP DATABASE IF EXISTS "{temp_db_name}"'))
         await admin_engine.dispose()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_real_postgres_m3_ownership_and_approval_constraints() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy.exc import IntegrityError
+
+    from atlas.approvals.models import Approval
+    from atlas.autonomy.models import PolicyDecisionRecord
+    from atlas.bridge.models import Device, UserWorkspace
+    from atlas.execution.models import Execution, ExecutionArtifact, ToolInvocation
+    from atlas.tools.models import ToolDefinitionRecord
+
+    settings = Settings()
+    engine = create_engine(settings.database_url)
+    factory = create_session_factory(engine)
+    user_a_id = uuid.uuid4()
+    user_b_id = uuid.uuid4()
+    tool_id = uuid.uuid4()
+    dev_a_id = uuid.uuid4()
+    dev_b_id = uuid.uuid4()
+    ws_a_id = uuid.uuid4()
+    exec_a_id = uuid.uuid4()
+    now = datetime.now(UTC)
+
+    try:
+        async with factory() as db:
+            db.add_all(
+                [
+                    User(id=user_a_id, email=f"m3-a-{user_a_id.hex[:8]}@example.com"),
+                    User(id=user_b_id, email=f"m3-b-{user_b_id.hex[:8]}@example.com"),
+                    ToolDefinitionRecord(
+                        id=tool_id,
+                        name=f"test.tool.{tool_id.hex[:8]}",
+                        version="1.0.0",
+                        display_name="Test Tool",
+                        description="Constraint test tool",
+                        category="test",
+                        input_schema={"type": "object", "additionalProperties": False},
+                        output_schema={"type": "object", "additionalProperties": False},
+                        schema_hash="a" * 64,
+                        default_risk_class="high",
+                        allowed_targets=["local_desktop"],
+                        default_target="local_desktop",
+                        required_permissions=["tools:execute"],
+                        timeout_seconds=15,
+                        max_timeout_seconds=30,
+                        max_output_bytes=4096,
+                    ),
+                    Device(
+                        id=dev_a_id,
+                        user_id=user_a_id,
+                        name="Device A",
+                        platform="windows",
+                        public_key="pk-a",
+                        key_fingerprint=f"fp-a-{dev_a_id.hex[:8]}",
+                    ),
+                    Device(
+                        id=dev_b_id,
+                        user_id=user_b_id,
+                        name="Device B",
+                        platform="windows",
+                        public_key="pk-b",
+                        key_fingerprint=f"fp-b-{dev_b_id.hex[:8]}",
+                    ),
+                    UserWorkspace(
+                        id=ws_a_id,
+                        user_id=user_a_id,
+                        device_id=dev_a_id,
+                        label="WS A",
+                        root_path_hash="r" * 64,
+                        display_path="C:/WS_A",
+                    ),
+                ]
+            )
+            await db.commit()
+
+        # 1) Cross-user workspace bound to User A's device rejected
+        async with factory() as db:
+            db.add(
+                UserWorkspace(
+                    user_id=user_b_id,
+                    device_id=dev_a_id,
+                    label="Bad WS",
+                    root_path_hash="x" * 64,
+                    display_path="C:/Bad",
+                )
+            )
+            with pytest.raises(IntegrityError):
+                await db.commit()
+            await db.rollback()
+
+        # 2) Execution with workspace_id but NULL device_id rejected by CHECK
+        async with factory() as db:
+            db.add(
+                Execution(
+                    user_id=user_a_id,
+                    tool_definition_id=tool_id,
+                    tool_name="test.tool",
+                    tool_version="1.0.0",
+                    execution_location="local_desktop",
+                    device_id=None,
+                    workspace_id=ws_a_id,
+                    autonomy_level="assisted",
+                    risk_class="high",
+                    input_hash="h" * 64,
+                    input_ciphertext=b"cipher-123",
+                    input_redacted_json={},
+                    timeout_seconds=15,
+                )
+            )
+            with pytest.raises(IntegrityError):
+                await db.commit()
+            await db.rollback()
+
+        # 3) Execution with User B referencing User A's device rejected
+        async with factory() as db:
+            db.add(
+                Execution(
+                    user_id=user_b_id,
+                    tool_definition_id=tool_id,
+                    tool_name="test.tool",
+                    tool_version="1.0.0",
+                    execution_location="local_desktop",
+                    device_id=dev_a_id,
+                    autonomy_level="assisted",
+                    risk_class="high",
+                    input_hash="h" * 64,
+                    input_ciphertext=b"cipher-123",
+                    input_redacted_json={},
+                    timeout_seconds=15,
+                )
+            )
+            with pytest.raises(IntegrityError):
+                await db.commit()
+            await db.rollback()
+
+        # 4) Execution missing both input_ciphertext and input_purged_at rejected by CHECK
+        async with factory() as db:
+            db.add(
+                Execution(
+                    user_id=user_a_id,
+                    tool_definition_id=tool_id,
+                    tool_name="test.tool",
+                    tool_version="1.0.0",
+                    execution_location="local_desktop",
+                    device_id=dev_a_id,
+                    workspace_id=ws_a_id,
+                    autonomy_level="assisted",
+                    risk_class="high",
+                    input_hash="h" * 64,
+                    input_ciphertext=None,
+                    input_purged_at=None,
+                    input_redacted_json={},
+                    timeout_seconds=15,
+                )
+            )
+            with pytest.raises(IntegrityError):
+                await db.commit()
+            await db.rollback()
+
+        # Valid Execution A
+        async with factory() as db:
+            db.add(
+                Execution(
+                    id=exec_a_id,
+                    user_id=user_a_id,
+                    tool_definition_id=tool_id,
+                    tool_name="test.tool",
+                    tool_version="1.0.0",
+                    execution_location="local_desktop",
+                    device_id=dev_a_id,
+                    workspace_id=ws_a_id,
+                    autonomy_level="assisted",
+                    risk_class="high",
+                    input_hash="h" * 64,
+                    input_ciphertext=b"cipher-valid",
+                    input_redacted_json={},
+                    timeout_seconds=15,
+                )
+            )
+            await db.commit()
+
+        # 5) Cross-user child records rejected by composite FKs
+        for bad_child in (
+            PolicyDecisionRecord(
+                execution_id=exec_a_id,
+                user_id=user_b_id,
+                policy_version="v1",
+                decision="require_approval",
+                risk_class="high",
+                resolved_target="local_desktop",
+                action_hash="a" * 64,
+                reason_codes=[],
+                context_snapshot_json={},
+            ),
+            Approval(
+                execution_id=exec_a_id,
+                user_id=user_b_id,
+                request_sequence=1,
+                action_hash="a" * 64,
+                action_summary_json={},
+                risk_class="high",
+                expires_at=now + timedelta(minutes=15),
+            ),
+            ToolInvocation(
+                execution_id=exec_a_id,
+                user_id=user_b_id,
+                tool_name="test.tool",
+                tool_version="1.0.0",
+                execution_location="local_desktop",
+                input_hash="h" * 64,
+                status="completed",
+            ),
+            ExecutionArtifact(
+                execution_id=exec_a_id,
+                user_id=user_b_id,
+                filename="out.txt",
+                media_type="text/plain",
+                sha256="s" * 64,
+                size_bytes=5,
+                storage_key="key/out.txt",
+            ),
+        ):
+            async with factory() as db:
+                db.add(bad_child)
+                with pytest.raises(IntegrityError):
+                    await db.commit()
+                await db.rollback()
+
+        # 6) Non-owner approval decision rejected by ck_approvals_owner_only_decision
+        async with factory() as db:
+            db.add(
+                Approval(
+                    execution_id=exec_a_id,
+                    user_id=user_a_id,
+                    request_sequence=1,
+                    action_hash="a" * 64,
+                    action_summary_json={},
+                    risk_class="high",
+                    status="approved",
+                    decided_at=now,
+                    decided_by=user_b_id,
+                    expires_at=now + timedelta(minutes=15),
+                )
+            )
+            with pytest.raises(IntegrityError):
+                await db.commit()
+            await db.rollback()
+
+        # 7) Approval expiry -> legitimate re-approval with same action_hash + single-pending guard
+        appv1_id = uuid.uuid4()
+        appv2_id = uuid.uuid4()
+        async with factory() as db:
+            db.add(
+                Approval(
+                    id=appv1_id,
+                    execution_id=exec_a_id,
+                    user_id=user_a_id,
+                    request_sequence=1,
+                    action_hash="a" * 64,
+                    action_summary_json={},
+                    risk_class="high",
+                    status="pending",
+                    expires_at=now + timedelta(minutes=15),
+                )
+            )
+            await db.commit()
+
+        # Second simultaneous pending approval blocked
+        async with factory() as db:
+            db.add(
+                Approval(
+                    execution_id=exec_a_id,
+                    user_id=user_a_id,
+                    request_sequence=2,
+                    action_hash="a" * 64,
+                    action_summary_json={},
+                    risk_class="high",
+                    status="pending",
+                    expires_at=now + timedelta(minutes=15),
+                )
+            )
+            with pytest.raises(IntegrityError):
+                await db.commit()
+            await db.rollback()
+
+        # Expire #1 -> legitimate re-approval #2 with same action_hash succeeds
+        async with factory() as db:
+            row = await db.scalar(sa.select(Approval).where(Approval.id == appv1_id))
+            assert row is not None
+            row.status = "expired"
+            await db.commit()
+
+        async with factory() as db:
+            db.add(
+                Approval(
+                    id=appv2_id,
+                    execution_id=exec_a_id,
+                    user_id=user_a_id,
+                    request_sequence=2,
+                    action_hash="a" * 64,
+                    action_summary_json={},
+                    risk_class="high",
+                    status="approved",
+                    decided_at=now,
+                    decided_by=user_a_id,
+                    expires_at=now + timedelta(minutes=15),
+                    consumed_at=now,
+                    consumed_by_attempt=1,
+                )
+            )
+            await db.commit()
+
+        # Purging input_ciphertext with input_purged_at set succeeds
+        async with factory() as db:
+            ex = await db.scalar(sa.select(Execution).where(Execution.id == exec_a_id))
+            assert ex is not None
+            ex.input_ciphertext = None
+            ex.input_purged_at = now
+            await db.commit()
+    finally:
+        async with factory() as cleanup:
+            await cleanup.execute(sa.delete(User).where(User.id.in_([user_a_id, user_b_id])))
+            await cleanup.execute(
+                sa.delete(ToolDefinitionRecord).where(ToolDefinitionRecord.id == tool_id)
+            )
+            await cleanup.commit()
+        await engine.dispose()

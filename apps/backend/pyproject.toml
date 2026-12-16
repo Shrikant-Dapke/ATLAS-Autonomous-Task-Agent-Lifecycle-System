@@ -12,10 +12,12 @@ dependencies = [
     "argon2-cffi>=23.1.0",
     "arq>=0.26.3",
     "asyncpg>=0.30.0",
+    "cryptography>=44.0.0",
     "fastapi>=0.115.8",
     "google-auth>=2.38.0",
     "google-genai>=1.5.0",
     "httpx>=0.28.1",
+    "jsonschema>=4.23.0",
     "pydantic[email]>=2.10.6",
     "pydantic-settings>=2.7.1",
     "PyJWT>=2.10.1",
@@ -24,6 +26,7 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0.38",
     "structlog>=25.1.0",
     "uvicorn[standard]>=0.34.0",
+    "websockets>=14.1",
 ]
 
 [dependency-groups]

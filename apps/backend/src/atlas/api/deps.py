@@ -2,7 +2,7 @@
 
 import ipaddress
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
 import sqlalchemy as sa
@@ -14,15 +14,20 @@ from atlas.auth.models import User, UserSession
 from atlas.auth.oauth_google import GoogleOAuthClient, GoogleOAuthClientProtocol
 from atlas.auth.security import as_utc, decode_access_token
 from atlas.auth.service import AuthService, RequestMetadata
+from atlas.bridge.manager import BridgeConnectionManager
 from atlas.core.config import Settings, get_settings
-from atlas.core.errors import AuthenticationError, AuthorizationError
+from atlas.core.errors import AtlasError, AuthenticationError, AuthorizationError
 from atlas.core.rate_limit import RateLimiter
 from atlas.db.redis import get_redis_client
 from atlas.db.session import get_db_session
 from atlas.email.base import EmailProvider
 from atlas.email.factory import create_email_provider
+from atlas.execution.artifacts import ArtifactStore
 from atlas.rbac.service import RBACService
+from atlas.tools.registry import ToolRegistry
 from atlas.users.service import UserService
+
+EnqueueExecutionFn = Callable[[uuid.UUID], Awaitable[None]]
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -30,7 +35,7 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 @dataclass(frozen=True)
 class AuthContext:
     user: User
-    session: UserSession
+    session: UserSession | None = None
     roles: frozenset[str] = frozenset()
     permissions: frozenset[str] = frozenset()
 
@@ -249,3 +254,62 @@ async def get_optional_auth_context(
     if credentials is None or credentials.scheme.lower() != "bearer":
         return None
     return await _resolve_auth_context(credentials.credentials, db, settings)
+
+
+def get_bridge_manager(
+    request: Request, settings: Settings = Depends(get_app_settings)
+) -> BridgeConnectionManager:
+    mgr = getattr(request.app.state, "bridge_manager", None)
+    if mgr is None:
+        mgr = BridgeConnectionManager(presence_ttl_seconds=settings.bridge_presence_ttl_seconds)
+        request.app.state.bridge_manager = mgr
+    return mgr
+
+
+def get_tool_registry(
+    request: Request,
+    bridge_manager: BridgeConnectionManager = Depends(get_bridge_manager),
+) -> ToolRegistry:
+    registry = getattr(request.app.state, "tool_registry", None)
+    if registry is None:
+        registry = ToolRegistry(bridge_manager=bridge_manager)
+        request.app.state.tool_registry = registry
+    return registry
+
+
+def get_artifact_store(
+    request: Request, settings: Settings = Depends(get_app_settings)
+) -> ArtifactStore:
+    store = getattr(request.app.state, "artifact_store", None)
+    if store is None:
+        store = ArtifactStore(settings.artifacts_dir, max_bytes=settings.artifact_max_bytes)
+        request.app.state.artifact_store = store
+    return store
+
+
+def get_execution_enqueue_fn(
+    request: Request, settings: Settings = Depends(get_app_settings)
+) -> EnqueueExecutionFn:
+    custom = getattr(request.app.state, "enqueue_execution", None)
+    if custom is not None:
+        return custom  # type: ignore[return-value]
+
+    async def _enqueue(execution_id: uuid.UUID) -> None:
+        arq_pool = getattr(request.app.state, "arq_pool", None)
+        if arq_pool is not None:
+            await arq_pool.enqueue_job("execute_tool_job", str(execution_id))
+            return
+        if settings.app_env == "test":
+            recorded = getattr(request.app.state, "enqueued_executions", None)
+            if not isinstance(recorded, list):
+                recorded = []
+                request.app.state.enqueued_executions = recorded
+            recorded.append(execution_id)
+            return
+        raise AtlasError(
+            code="QUEUE_UNAVAILABLE",
+            message="ARQ execution queue is not connected.",
+            status_code=503,
+        )
+
+    return _enqueue

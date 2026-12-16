@@ -127,6 +127,7 @@ async def test_request_id_sanitization_security_headers_and_ready_redaction() ->
         jwt_secret_key="prod-secret-key-with-high-entropy-0123456789abcdef",
         rate_limit_enabled=True,
         rate_limit_hmac_key="prod-hmac-secret-key-with-entropy-0123456789",
+        execution_input_encryption_key="prod-unique-exec-enc-key-at-least-32-bytes-long",
         cookie_secure=True,
         cors_origins=["https://app.atlas.example.com"],
         frontend_url="https://app.atlas.example.com",
@@ -191,3 +192,66 @@ async def test_request_id_sanitization_security_headers_and_ready_redaction() ->
     assert redacted["atlas_refresh_token"] == "[REDACTED]"
     assert redacted["rate_limit_hmac_key"] == "[REDACTED]"
     assert redacted["x-atlas-desktop-client"] == "[REDACTED]"
+
+
+@pytest.mark.asyncio
+async def test_m3_error_subclasses_no_store_prefixes_and_sensitive_keys() -> None:
+    from atlas.core.errors import (
+        BridgeUnavailableError,
+        ExecutionTimeoutError,
+        PolicyDeniedError,
+        SandboxUnavailableError,
+        ToolProviderUnavailableError,
+    )
+    from atlas.core.middleware import SecurityHeadersMiddleware
+
+    app = FastAPI()
+    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(RequestIDMiddleware)
+    register_exception_handlers(app)
+
+    @app.get("/api/v1/executions/denied")
+    async def denied_route() -> None:
+        raise PolicyDeniedError(message="Blocked", details={"risk": "critical"})
+
+    @app.get("/api/v1/approvals/timeout")
+    async def timeout_route() -> None:
+        raise ExecutionTimeoutError()
+
+    @app.get("/api/v1/bridge/offline")
+    async def offline_route() -> None:
+        raise BridgeUnavailableError()
+
+    @app.get("/api/v1/tools/sandbox-down")
+    async def sandbox_route() -> None:
+        raise SandboxUnavailableError()
+
+    @app.get("/api/v1/tools/provider-down")
+    async def provider_route() -> None:
+        raise ToolProviderUnavailableError()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        for path, expected_status, expected_code in (
+            ("/api/v1/executions/denied", 403, "POLICY_DENIED"),
+            ("/api/v1/approvals/timeout", 504, "EXECUTION_TIMEOUT"),
+            ("/api/v1/bridge/offline", 503, "LOCAL_DEVICE_OFFLINE"),
+            ("/api/v1/tools/sandbox-down", 503, "SANDBOX_UNAVAILABLE"),
+            ("/api/v1/tools/provider-down", 503, "TOOL_PROVIDER_UNAVAILABLE"),
+        ):
+            res = await client.get(path)
+            assert res.status_code == expected_status
+            assert res.json()["error"]["code"] == expected_code
+            assert res.headers["Cache-Control"] == "no-store"
+            assert res.headers["Pragma"] == "no-cache"
+
+    redacted = redact_sensitive_fields(
+        None,
+        "info",
+        {
+            "bridge_ticket": "t1",
+            "device_private_key": "pk",
+            "input_ciphertext": "blob",
+            "web_search_api_key": "k",
+        },
+    )
+    assert all(v == "[REDACTED]" for v in redacted.values())

@@ -54,6 +54,7 @@ def test_production_settings_rejects_default_or_insecure_values() -> None:
         app_env="production",
         jwt_secret_key="prod-unique-random-secret-key-at-least-32-bytes-long",
         rate_limit_hmac_key="prod-unique-hmac-key-at-least-16-chars",
+        execution_input_encryption_key="prod-unique-exec-enc-key-at-least-32-bytes-long",
         cookie_secure=True,
         frontend_url="https://atlas.example.com",
         cors_origins=["https://atlas.example.com"],
@@ -293,3 +294,128 @@ def test_extract_request_metadata_multi_xff_and_ipv4_mapped_ipv6() -> None:
         )
         == "203.0.113.50"
     )
+
+
+def test_m3_fail_closed_driver_and_encryption_guards() -> None:
+    strong_jwt = "prod-unique-random-secret-key-at-least-32-bytes-long"
+    strong_hmac = "prod-unique-hmac-key-at-least-16-chars"
+    strong_enc = "prod-unique-exec-enc-key-at-least-32-bytes-long"
+
+    # Fake/mock execution drivers rejected outside test environment
+    for env_name in ("development", "staging", "production"):
+        base_kwargs: dict[str, object] = {"app_env": env_name}
+        if env_name in ("staging", "production"):
+            base_kwargs.update(
+                {
+                    "jwt_secret_key": strong_jwt,
+                    "rate_limit_hmac_key": strong_hmac,
+                    "cookie_secure": True,
+                    "frontend_url": "https://atlas.example.com",
+                    "cors_origins": ["https://atlas.example.com"],
+                }
+            )
+        with pytest.raises(ValidationError):
+            Settings(**base_kwargs, sandbox_driver="fake")  # type: ignore[arg-type]
+        with pytest.raises(ValidationError):
+            Settings(**base_kwargs, web_search_provider="mock")  # type: ignore[arg-type]
+        with pytest.raises(ValidationError):
+            Settings(**base_kwargs, browser_driver="mock")  # type: ignore[arg-type]
+
+    # Allowed strictly in test
+    test_cfg = Settings(
+        app_env="test",
+        sandbox_driver="fake",
+        web_search_provider="mock",
+        browser_driver="mock",
+    )
+    assert test_cfg.sandbox_driver == "fake"
+    assert test_cfg.is_bridge_wss_required() is False
+
+    # Missing EXECUTION_INPUT_ENCRYPTION_KEY rejected in staging and production
+    for restricted_env in ("staging", "production"):
+        with pytest.raises(ValidationError):
+            Settings(
+                app_env=restricted_env,
+                jwt_secret_key=strong_jwt,
+                rate_limit_hmac_key=strong_hmac,
+                execution_input_encryption_key="",
+                cookie_secure=True,
+                frontend_url="https://atlas.example.com",
+                cors_origins=["https://atlas.example.com"],
+            )
+
+    with pytest.raises(ValidationError):
+        Settings(
+            app_env="production",
+            jwt_secret_key=strong_jwt,
+            rate_limit_hmac_key=strong_hmac,
+            execution_input_encryption_key=strong_enc,
+            cookie_secure=True,
+            frontend_url="https://atlas.example.com",
+            cors_origins=["https://atlas.example.com"],
+            bridge_require_wss=False,
+        )
+
+    with pytest.raises(ValidationError):
+        Settings(
+            app_env="production",
+            jwt_secret_key=strong_jwt,
+            rate_limit_hmac_key=strong_hmac,
+            execution_input_encryption_key=strong_enc,
+            cookie_secure=True,
+            frontend_url="https://atlas.example.com",
+            cors_origins=["https://atlas.example.com"],
+            web_search_provider="brave",
+            web_search_api_key="",
+        )
+
+    with pytest.raises(ValidationError):
+        Settings(
+            app_env="test",
+            execution_input_encryption_key="too-short",
+        )
+
+    with pytest.raises(ValidationError):
+        Settings(
+            app_env="production",
+            jwt_secret_key=strong_jwt,
+            rate_limit_hmac_key=strong_hmac,
+            execution_input_encryption_key=strong_jwt,
+            cookie_secure=True,
+            frontend_url="https://atlas.example.com",
+            cors_origins=["https://atlas.example.com"],
+        )
+
+    prod_cfg = Settings(
+        app_env="production",
+        jwt_secret_key=strong_jwt,
+        rate_limit_hmac_key=strong_hmac,
+        execution_input_encryption_key=strong_enc,
+        cookie_secure=True,
+        frontend_url="https://atlas.example.com",
+        cors_origins=["https://atlas.example.com"],
+        web_search_provider="brave",
+        web_search_api_key="brave-key-123",
+    )
+    assert prod_cfg.is_bridge_wss_required() is True
+    assert prod_cfg.get_execution_input_key_material()[1] == "explicit:v1"
+
+
+def test_root_env_file_path_and_loading(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from atlas.core.config import BACKEND_ENV_FILE, PROJECT_ROOT, ROOT_ENV_FILE
+
+    assert ROOT_ENV_FILE == PROJECT_ROOT / ".env"
+    assert (PROJECT_ROOT / ".env.example").is_file()
+    assert BACKEND_ENV_FILE == PROJECT_ROOT / "apps" / "backend" / ".env"
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("GEMINI_API_KEY=unit-test-dotenv-value\n", encoding="utf-8")
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.chdir(tmp_path.parent)
+    loaded = Settings(_env_file=env_file)
+    assert loaded.gemini_api_key == "unit-test-dotenv-value"
+
+    monkeypatch.setenv("GEMINI_API_KEY", "process-env-precedence")
+    overridden = Settings(_env_file=env_file)
+    assert overridden.gemini_api_key == "process-env-precedence"

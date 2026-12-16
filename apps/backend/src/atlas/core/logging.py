@@ -36,6 +36,22 @@ SENSITIVE_KEYS = frozenset(
         "rate_limit_hmac_key",
         "client_secret",
         "x-atlas-desktop-client",
+        "x-api-key",
+        "bridge_ticket",
+        "ticket",
+        "bridge_token",
+        "device_private_key",
+        "private_key",
+        "web_search_api_key",
+        "execution_input_encryption_key",
+        "input_ciphertext",
+        "raw_arguments",
+        "decrypted_input",
+        "signature",
+        "env",
+        "env_vars",
+        "stdin",
+        "raw_content",
     }
 )
 

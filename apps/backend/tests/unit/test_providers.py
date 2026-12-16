@@ -6,7 +6,7 @@ import pytest
 from google.genai import errors as genai_errors
 from pydantic import BaseModel, Field
 
-from atlas.core.config import Settings
+from atlas.core.config import DEFAULT_GEMINI_MODEL, Settings
 from atlas.providers import (
     GeminiAdapter,
     LLMMessage,
@@ -109,7 +109,7 @@ async def test_gemini_adapter_generate_and_structured_output() -> None:
     models.next_text = '{"step_id": "g-1", "summary": "Verify schema", "estimated_seconds": 30}'
     adapter = GeminiAdapter(
         api_key="test-key",
-        default_model="gemini-2.5-flash",
+        default_model=DEFAULT_GEMINI_MODEL,
         client=_FakeGeminiClient(models),
     )
 
@@ -119,7 +119,7 @@ async def test_gemini_adapter_generate_and_structured_output() -> None:
     )
     res = await adapter.generate_structured(req, SamplePlanStep)
     assert res.provider == "gemini"
-    assert res.model == "gemini-2.5-flash"
+    assert res.model == DEFAULT_GEMINI_MODEL
     assert isinstance(res.structured_output, SamplePlanStep)
     assert res.structured_output.estimated_seconds == 30
     assert res.usage.total_tokens == 20
