@@ -19,11 +19,21 @@ export function AppShell({
   const router = useRouter();
   const { user, profile, logout, isLoggingOut } = useAuth();
 
-  const canAccessAdmin = hasPermission(profile?.permissions, "users:list");
+  const permissions = profile?.permissions;
+  const canViewTasks = hasPermission(permissions, "tasks:read:own");
+  const canViewApprovals = hasPermission(permissions, "approvals:read:own");
+  const canViewExecutions = hasPermission(permissions, "executions:read:own");
+  const canViewAgents = hasPermission(permissions, "agents:read");
+  const canAccessAdmin = hasPermission(permissions, "users:list");
 
-  const navItems = user
+  const navItems: Array<{ href: string; label: string; prefetch?: boolean }> = user
     ? [
         { href: "/", label: "Overview" },
+        ...(canViewTasks ? [{ href: "/dashboard", label: "Dashboard" }] : []),
+        ...(canViewTasks ? [{ href: "/tasks", label: "Tasks" }] : []),
+        ...(canViewApprovals ? [{ href: "/approvals", label: "Approvals" }] : []),
+        ...(canViewExecutions ? [{ href: "/executions", label: "Executions" }] : []),
+        ...(canViewAgents ? [{ href: "/agents", label: "Agents" }] : []),
         { href: "/profile", label: "Profile" },
         { href: "/settings", label: "Settings" },
         { href: "/sessions", label: "Sessions" },
@@ -43,24 +53,28 @@ export function AppShell({
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <nav className="border-b border-slate-800/80 bg-slate-950/90 backdrop-blur">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4 px-6 py-4">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-4">
           <Link href="/" className="flex items-center gap-2.5">
             <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-500/15 text-sm font-bold text-cyan-400 border border-cyan-500/30">
               A
             </span>
             <div>
               <span className="text-sm font-semibold tracking-wide text-white">ATLAS</span>
-              <span className="ml-2 text-xs text-slate-400">M2 Auth &amp; Identity</span>
+              <span className="ml-2 text-xs text-slate-400">Control Plane</span>
             </div>
           </Link>
 
           <div className="flex flex-wrap items-center gap-2">
             {navItems.map((item) => {
-              const active = pathname === item.href;
+              const active =
+                item.href === "/"
+                  ? pathname === "/"
+                  : pathname === item.href || pathname.startsWith(`${item.href}/`);
               return (
                 <Link
                   key={item.href}
                   href={item.href}
+                  prefetch={item.prefetch}
                   className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                     active
                       ? "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30"
@@ -90,7 +104,7 @@ export function AppShell({
         </div>
       </nav>
 
-      <main className="mx-auto max-w-5xl px-6 py-8 space-y-6">
+      <main className="mx-auto max-w-7xl px-6 py-8 space-y-6">
         {(title || subtitle) && (
           <header className="border-b border-slate-800 pb-4">
             {title && <h1 className="text-2xl font-semibold text-white">{title}</h1>}

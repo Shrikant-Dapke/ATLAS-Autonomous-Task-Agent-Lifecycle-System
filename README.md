@@ -2,7 +2,7 @@
 
 ATLAS is a hybrid autonomous AI agent platform built as a **Modular Monolith + Execution Workers** with a custom orchestration runtime, persistent DAG workflows, adaptive autonomy policies, and hybrid local/cloud execution.
 
-See [docs/ATLAS_TECHNICAL_BLUEPRINT.md](docs/ATLAS_TECHNICAL_BLUEPRINT.md) for the complete architecture specification, [docs/architecture/m1-foundation.md](docs/architecture/m1-foundation.md) for Milestone 1, [docs/architecture/m2-auth-user-management.md](docs/architecture/m2-auth-user-management.md) for Milestone 2 (Authentication, RBAC & User Management), [docs/architecture/m3-tools-execution.md](docs/architecture/m3-tools-execution.md) for Milestone 3 (Tools & Execution Engine), and [docs/architecture/m4-intelligence-planning.md](docs/architecture/m4-intelligence-planning.md) for Intelligence & Planning (Agents, Goal Understanding, DAG Task Planning & M3 Execution Integration).
+See [docs/ATLAS_TECHNICAL_BLUEPRINT.md](docs/ATLAS_TECHNICAL_BLUEPRINT.md) for the complete architecture specification, [docs/architecture/m1-foundation.md](docs/architecture/m1-foundation.md) for Milestone 1, [docs/architecture/m2-auth-user-management.md](docs/architecture/m2-auth-user-management.md) for Milestone 2 (Authentication, RBAC & User Management), [docs/architecture/m3-tools-execution.md](docs/architecture/m3-tools-execution.md) for Milestone 3 (Tools & Execution Engine), and [docs/architecture/m4-intelligence-planning.md](docs/architecture/m4-intelligence-planning.md) for Intelligence & Planning (Agents, Goal Understanding, DAG Task Planning & M3 Execution Integration), and [docs/architecture/m5-web-approval-center.md](docs/architecture/m5-web-approval-center.md) for Milestone 5 (Web Approval Center, Execution Explorer, Task Builder, Live Event Stream & Operations Dashboard).
 
 ## Prerequisites
 
@@ -74,5 +74,7 @@ pnpm build:web
 pnpm test:desktop
 pnpm build:desktop
 pnpm --filter @atlas/desktop package:dir
+pnpm test:e2e:web
+pnpm test:e2e:web:m5
 pnpm test:e2e:desktop
 ```

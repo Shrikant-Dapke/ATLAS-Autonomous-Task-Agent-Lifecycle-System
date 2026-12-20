@@ -722,3 +722,135 @@ export interface TaskEventsListResponse {
   total: number;
 }
 
+// ---------------------------------------------------------------------------
+// M3 / M4 Mutation Request Contracts (added in M5 Wave 0)
+// ---------------------------------------------------------------------------
+
+export interface UpdateTaskRequest {
+  title?: string | null;
+  priority?: number | null;
+  autonomy_level?: AutonomyLevel | null;
+  execution_preferences?: Record<string, unknown> | null;
+}
+
+export interface PlanTaskRequest {
+  provider?: string | null;
+  replan?: boolean;
+}
+
+export interface CancelTaskRequest {
+  reason?: string | null;
+}
+
+export interface RetryTaskRequest {
+  replan?: boolean;
+}
+
+export interface ApproveActionRequest {
+  expected_action_hash?: string | null;
+  reason?: string | null;
+}
+
+export interface RejectActionRequest {
+  reason?: string | null;
+}
+
+export interface CancelApprovalRequest {
+  reason?: string | null;
+}
+
+export interface CancelExecutionRequest {
+  reason?: string | null;
+}
+
+export interface RetryExecutionRequest {
+  approval_ttl_seconds?: number | null;
+}
+
+export interface ReapprovalRequest {
+  ttl_seconds?: number | null;
+}
+
+// ---------------------------------------------------------------------------
+// M5 — Dashboard Summary & Realtime Task Stream Contracts
+// ---------------------------------------------------------------------------
+
+export interface DashboardTasksSummary {
+  by_status: Record<TaskStatus | string, number>;
+  active_total: number;
+}
+
+export interface DashboardApprovalsSummary {
+  pending_total: number;
+  next_expires_at: string | null;
+}
+
+export interface DashboardExecutionsSummary {
+  active_total: number;
+  last_24h_by_status: Record<ExecutionStatus | string, number>;
+}
+
+export interface DashboardSummary {
+  generated_at: string;
+  tasks: DashboardTasksSummary;
+  approvals: DashboardApprovalsSummary | null;
+  executions: DashboardExecutionsSummary | null;
+}
+
+export interface RealtimeTicketRequest {
+  task_id: string;
+}
+
+export interface RealtimeTicketResponse {
+  ticket: string;
+  expires_at: string;
+  task_id: string;
+  ws_path: string;
+}
+
+export type TaskStreamCloseCode =
+  | 1000
+  | 4000
+  | 4003
+  | 4400
+  | 4401
+  | 4403
+  | 4429
+  | 1011;
+
+export type TaskStreamClientFrame =
+  | {
+      type: "auth";
+      ticket: string;
+      after_sequence: number;
+    }
+  | {
+      type: "ping";
+    };
+
+export type TaskStreamServerFrame =
+  | {
+      type: "ready";
+      task_id: string;
+      latest_sequence: number;
+      server_time: string;
+    }
+  | {
+      type: "event";
+      event: TaskEventItem;
+    }
+  | {
+      type: "heartbeat";
+      server_time: string;
+    }
+  | {
+      type: "reauth_required";
+      reason: string;
+    }
+  | {
+      type: "error";
+      code: string;
+      message: string;
+    };
+
+

@@ -328,11 +328,25 @@ async def test_tasks_api_plan_dag_execute_m3_approval_and_events(
         "/api/v1/tasks",
         headers=owner_hdr,
         json={
-            "objective": "Analyze sales CSV and run sandbox verification",
+            "objective": "  Analyze sales CSV and run sandbox verification  ",
+            "autonomy_level": "assisted",
+            "execution_preferences": {"provider": "mock"},
             "idempotency_key": "task-idem-1",
         },
     )
     assert dup_res.status_code == 201 and dup_res.json()["id"] == task_id
+
+    # D-M5-9: reusing an idempotency key with changed parameters must fail closed (409).
+    mismatch_res = await app_client.post(
+        "/api/v1/tasks",
+        headers=owner_hdr,
+        json={
+            "objective": "Analyze sales CSV and run sandbox verification",
+            "idempotency_key": "task-idem-1",
+        },
+    )
+    assert mismatch_res.status_code == 409
+    assert mismatch_res.json()["error"]["code"] == "IDEMPOTENCY_KEY_CONFLICT"
 
     # 2. Plan & Validate 2-step DAG
     plan_res = await app_client.post(

@@ -76,6 +76,8 @@ async def submit_execution(
 @router.get("", response_model=PaginatedExecutionsResponse)
 async def list_executions(
     status_filter: str | None = Query(default=None, alias="status", max_length=32),
+    task_id: uuid.UUID | None = Query(default=None),
+    tool_name: str | None = Query(default=None, min_length=1, max_length=120),
     user_id: uuid.UUID | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
@@ -86,6 +88,8 @@ async def list_executions(
         db,
         auth=auth,
         status=status_filter,
+        task_id=task_id,
+        tool_name=tool_name,
         user_id=user_id,
         limit=limit,
         offset=offset,

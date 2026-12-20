@@ -43,6 +43,7 @@ class PlanValidator:
         device: Device | None = None,
         workspace: UserWorkspace | None = None,
         task_id: uuid.UUID | None = None,
+        allowed_agent_ids: set[uuid.UUID] | None = None,
     ) -> tuple[bool, ValidatedExecutionPlan | None, list[PlanValidationIssue]]:
         issues: list[PlanValidationIssue] = []
         raw_steps = proposal.steps
@@ -177,6 +178,18 @@ class PlanValidator:
                 )
                 continue
             agent, agent_ver = resolved_agent
+            if allowed_agent_ids is not None and agent.id not in allowed_agent_ids:
+                issues.append(
+                    PlanValidationIssue(
+                        code="PLAN_AGENT_NOT_PERMITTED_BY_TASK",
+                        step_key=key,
+                        message=(
+                            f"Agent '{agent.slug}' is not permitted by this task's "
+                            f"execution_preferences.allowed_agent_ids."
+                        ),
+                    )
+                )
+                continue
 
             try:
                 tool_def = tool_registry.get_definition(raw_step.tool_name, raw_step.tool_version)

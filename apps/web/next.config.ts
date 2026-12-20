@@ -6,6 +6,9 @@ const internalApiBase = (
 
 const nextConfig: NextConfig = {
   transpilePackages: ["@atlas/shared-types"],
+  experimental: {
+    proxyTimeout: 120_000,
+  },
   async rewrites() {
     return [
       {

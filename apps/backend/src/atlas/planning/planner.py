@@ -52,6 +52,7 @@ class TaskPlanner:
         workspace: UserWorkspace | None = None,
         prior_error_context: str | None = None,
         task_id: uuid.UUID | None = None,
+        allowed_agent_ids: set[uuid.UUID] | None = None,
     ) -> tuple[
         ValidatedExecutionPlan | None,
         list[PlanValidationIssue],
@@ -156,6 +157,7 @@ class TaskPlanner:
                 device=device,
                 workspace=workspace,
                 task_id=task_id,
+                allowed_agent_ids=allowed_agent_ids,
             )
             if ok and validated is not None:
                 return validated, [], proposal, used_provider, used_model

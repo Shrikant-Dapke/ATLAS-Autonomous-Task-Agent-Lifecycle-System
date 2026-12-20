@@ -22,6 +22,7 @@ from atlas.db.session import close_db, init_db
 from atlas.email.factory import create_email_provider
 from atlas.execution.artifacts import ArtifactStore
 from atlas.providers.registry import create_default_provider_registry
+from atlas.realtime.tickets import RealtimeConnectionRegistry
 from atlas.tools.registry import ToolRegistry
 
 logger = get_logger(__name__)
@@ -55,6 +56,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app_instance.state.google_oauth_client = GoogleOAuthClient(cfg)
         app_instance.state.provider_registry = create_default_provider_registry(cfg)
         app_instance.state.bridge_manager = bridge_manager
+        app_instance.state.realtime_registry = RealtimeConnectionRegistry()
         app_instance.state.tool_registry = tool_registry
         app_instance.state.artifact_store = artifact_store
         app_instance.state.arq_pool = arq_pool

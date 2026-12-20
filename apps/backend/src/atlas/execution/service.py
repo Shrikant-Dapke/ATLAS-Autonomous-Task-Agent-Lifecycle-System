@@ -1220,6 +1220,8 @@ class ExecutionRuntimeService:
         *,
         auth: AuthContext,
         status: str | None = None,
+        task_id: uuid.UUID | None = None,
+        tool_name: str | None = None,
         user_id: uuid.UUID | None = None,
         limit: int = 20,
         offset: int = 0,
@@ -1234,6 +1236,16 @@ class ExecutionRuntimeService:
             filters.append(Execution.user_id == user_id)
         if status is not None:
             filters.append(Execution.status == status)
+        if tool_name is not None:
+            normalized_tool_name = tool_name.strip()
+            if not normalized_tool_name:
+                raise ValidationError(
+                    message="tool_name filter must not be blank.",
+                    code="VALIDATION_ERROR",
+                )
+            filters.append(Execution.tool_name == normalized_tool_name)
+        if task_id is not None:
+            filters.append(Execution.task_id == task_id)
 
         total = int(
             await db.scalar(sa.select(sa.func.count(Execution.id)).where(*filters)) or 0

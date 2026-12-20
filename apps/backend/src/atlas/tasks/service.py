@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hmac
 import json
 import uuid
 from dataclasses import dataclass
@@ -11,8 +12,10 @@ from typing import Any
 
 import sqlalchemy as sa
 from redis.asyncio import Redis
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from atlas.agents.models import Agent, AgentVersion
 from atlas.agents.service import AgentRegistryService
 from atlas.api.deps import AuthContext, EnqueueExecutionFn
 from atlas.audit.service import AuditService
@@ -107,6 +110,49 @@ def _derive_title(objective: str) -> str:
     return clean[:77] + "..."
 
 
+def _compute_task_idempotency_fingerprint(
+    *,
+    objective: str,
+    title: str,
+    conversation_id: uuid.UUID | None,
+    priority: int,
+    autonomy_level: str,
+    data_classification: str,
+    execution_preferences: dict[str, Any],
+    max_retries: int,
+    max_replans: int,
+) -> str:
+    return compute_sha256_hex(
+        canonicalize_json(
+            {
+                "objective": objective.strip(),
+                "title": title.strip(),
+                "conversation_id": str(conversation_id) if conversation_id is not None else None,
+                "priority": priority,
+                "autonomy_level": autonomy_level,
+                "data_classification": data_classification,
+                "execution_preferences": dict(execution_preferences),
+                "max_retries": max_retries,
+                "max_replans": max_replans,
+            }
+        )
+    )
+
+
+def _task_row_idempotency_fingerprint(task: Task) -> str:
+    return _compute_task_idempotency_fingerprint(
+        objective=task.objective,
+        title=task.title,
+        conversation_id=task.conversation_id,
+        priority=task.priority,
+        autonomy_level=task.autonomy_level,
+        data_classification=task.data_classification,
+        execution_preferences=dict(task.execution_preferences_json or {}),
+        max_retries=task.max_retries,
+        max_replans=task.max_replans,
+    )
+
+
 def _parse_optional_uuid(raw: Any, field_name: str) -> uuid.UUID | None:
     if raw is None or raw == "":
         return None
@@ -119,6 +165,81 @@ def _parse_optional_uuid(raw: Any, field_name: str) -> uuid.UUID | None:
             message=f"Invalid UUID for execution_preferences.{field_name}.",
             code="VALIDATION_ERROR",
         ) from exc
+
+
+_MAX_ALLOWED_AGENT_IDS = 20
+
+
+async def _resolve_allowed_agent_ids(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    preferences: dict[str, Any],
+    task_id: uuid.UUID | None = None,
+    fail_code: str = "INVALID_ALLOWED_AGENTS",
+) -> list[uuid.UUID] | None:
+    if "allowed_agent_ids" not in preferences or preferences["allowed_agent_ids"] is None:
+        return None
+    raw = preferences["allowed_agent_ids"]
+    if not isinstance(raw, list) or len(raw) < 1 or len(raw) > _MAX_ALLOWED_AGENT_IDS:
+        raise ValidationError(
+            message=(
+                f"execution_preferences.allowed_agent_ids must be a non-empty list of "
+                f"1 to {_MAX_ALLOWED_AGENT_IDS} agent UUIDs."
+            ),
+            code="VALIDATION_ERROR",
+        )
+    parsed_ids: list[uuid.UUID] = []
+    seen: set[uuid.UUID] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            raise ValidationError(
+                message=(
+                    "Every entry in execution_preferences.allowed_agent_ids "
+                    "must be a UUID string."
+                ),
+                code="VALIDATION_ERROR",
+            )
+        try:
+            agent_id = uuid.UUID(item.strip())
+        except ValueError as exc:
+            raise ValidationError(
+                message="Invalid UUID in execution_preferences.allowed_agent_ids.",
+                code="VALIDATION_ERROR",
+            ) from exc
+        if agent_id not in seen:
+            seen.add(agent_id)
+            parsed_ids.append(agent_id)
+
+    if task_id is not None:
+        scope_clause = sa.or_(
+            Agent.is_task_scoped.is_(False),
+            Agent.scoped_task_id == task_id,
+        )
+    else:
+        scope_clause = Agent.is_task_scoped.is_(False)
+
+    accessible_rows = (
+        await db.scalars(
+            sa.select(Agent.id)
+            .join(AgentVersion, AgentVersion.agent_id == Agent.id)
+            .where(
+                Agent.id.in_(parsed_ids),
+                Agent.status == "active",
+                AgentVersion.is_active.is_(True),
+                sa.or_(Agent.owner_id.is_(None), Agent.owner_id == user_id),
+                scope_clause,
+            )
+            .distinct()
+        )
+    ).all()
+    accessible_set = set(accessible_rows)
+    if any(agent_id not in accessible_set for agent_id in parsed_ids):
+        raise ValidationError(
+            message="One or more allowed_agent_ids are unknown, inactive, or not accessible.",
+            code=fail_code,
+        )
+    return parsed_ids
 
 
 async def _resolve_task_device_workspace(
@@ -211,86 +332,142 @@ class TaskOrchestratorService:
         metadata: TaskMetadata | None = None,
     ) -> Task:
         meta = metadata or TaskMetadata()
-        if payload.idempotency_key is not None:
-            existing = await db.scalar(
-                sa.select(Task).where(
-                    Task.user_id == auth.user.id,
-                    Task.idempotency_key == payload.idempotency_key,
-                )
+        owner_id = auth.user.id
+        normalized_objective = payload.objective.strip()
+        if not normalized_objective:
+            raise ValidationError(
+                message="Task objective must not be blank.",
+                code="VALIDATION_ERROR",
             )
-            if existing is not None:
-                if existing.objective != payload.objective:
-                    raise ConflictError(
-                        message="Idempotency key reused with a different task objective.",
-                        code="IDEMPOTENCY_KEY_CONFLICT",
-                    )
-                return existing
-
-        # Validate device/workspace ownership upfront if provided in execution_preferences.
-        await _resolve_task_device_workspace(
-            db, user_id=auth.user.id, preferences=payload.execution_preferences
-        )
+        resolved_title = (payload.title or _derive_title(normalized_objective)).strip()
+        if not resolved_title:
+            raise ValidationError(
+                message="Task title must not be blank.",
+                code="VALIDATION_ERROR",
+            )
 
         autonomy_level = payload.autonomy_level
         if autonomy_level is None:
             pref = await db.scalar(
-                sa.select(UserPreference).where(UserPreference.user_id == auth.user.id)
+                sa.select(UserPreference).where(UserPreference.user_id == owner_id)
             )
             autonomy_level = (
                 pref.default_autonomy_level if pref is not None else "assisted"
             )  # type: ignore[assignment]
 
-        task = Task(
-            user_id=auth.user.id,
+        resolved_max_retries = (
+            payload.max_retries
+            if payload.max_retries is not None
+            else settings.task_default_max_retries
+        )
+        resolved_max_replans = (
+            payload.max_replans
+            if payload.max_replans is not None
+            else settings.task_default_max_replans
+        )
+        expected_fingerprint = _compute_task_idempotency_fingerprint(
+            objective=normalized_objective,
+            title=resolved_title,
             conversation_id=payload.conversation_id,
-            title=(payload.title or _derive_title(payload.objective)).strip(),
-            objective=payload.objective.strip(),
+            priority=payload.priority,
+            autonomy_level=autonomy_level,
+            data_classification=payload.data_classification.value,
+            execution_preferences=dict(payload.execution_preferences),
+            max_retries=resolved_max_retries,
+            max_replans=resolved_max_replans,
+        )
+
+        if payload.idempotency_key is not None:
+            existing = await db.scalar(
+                sa.select(Task).where(
+                    Task.user_id == owner_id,
+                    Task.idempotency_key == payload.idempotency_key,
+                )
+            )
+            if existing is not None:
+                if not hmac.compare_digest(
+                    _task_row_idempotency_fingerprint(existing),
+                    expected_fingerprint,
+                ):
+                    raise ConflictError(
+                        message="Idempotency key reused with a different task payload.",
+                        code="IDEMPOTENCY_KEY_CONFLICT",
+                    )
+                return existing
+
+        # Validate device/workspace ownership and optional allowed_agent_ids upfront.
+        await _resolve_task_device_workspace(
+            db, user_id=owner_id, preferences=payload.execution_preferences
+        )
+        await _resolve_allowed_agent_ids(
+            db, user_id=owner_id, preferences=payload.execution_preferences
+        )
+
+        task = Task(
+            user_id=owner_id,
+            conversation_id=payload.conversation_id,
+            title=resolved_title,
+            objective=normalized_objective,
             status=TaskStatus.CREATED.value,
             priority=payload.priority,
             autonomy_level=autonomy_level,
             data_classification=payload.data_classification.value,
             execution_preferences_json=dict(payload.execution_preferences),
             retry_count=0,
-            max_retries=(
-                payload.max_retries
-                if payload.max_retries is not None
-                else settings.task_default_max_retries
-            ),
+            max_retries=resolved_max_retries,
             replan_count=0,
-            max_replans=(
-                payload.max_replans
-                if payload.max_replans is not None
-                else settings.task_default_max_replans
-            ),
+            max_replans=resolved_max_replans,
             idempotency_key=payload.idempotency_key,
         )
-        db.add(task)
-        await db.flush()
+        try:
+            db.add(task)
+            await db.flush()
 
-        await TaskEventRecorder.record(
-            db,
-            task_id=task.id,
-            user_id=task.user_id,
-            event_type="task.created",
-            payload={
-                "status": task.status,
-                "autonomy_level": task.autonomy_level,
-                "data_classification": task.data_classification,
-            },
-            redis=redis,
-        )
-        await AuditService.record(
-            db,
-            "task.created",
-            user_id=auth.user.id,
-            resource_type="task",
-            resource_id=task.id,
-            ip_address=meta.ip_address,
-            user_agent=meta.user_agent,
-            metadata={"autonomy_level": task.autonomy_level},
-        )
-        await db.commit()
-        return task
+            await TaskEventRecorder.record(
+                db,
+                task_id=task.id,
+                user_id=task.user_id,
+                event_type="task.created",
+                payload={
+                    "status": task.status,
+                    "autonomy_level": task.autonomy_level,
+                    "data_classification": task.data_classification,
+                },
+                redis=redis,
+            )
+            await AuditService.record(
+                db,
+                "task.created",
+                user_id=owner_id,
+                resource_type="task",
+                resource_id=task.id,
+                ip_address=meta.ip_address,
+                user_agent=meta.user_agent,
+                metadata={"autonomy_level": task.autonomy_level},
+            )
+            await db.commit()
+            return task
+        except IntegrityError:
+            if payload.idempotency_key is None:
+                raise
+            await db.rollback()
+            existing = await db.scalar(
+                sa.select(Task).where(
+                    Task.user_id == owner_id,
+                    Task.idempotency_key == payload.idempotency_key,
+                )
+            )
+            if existing is None:
+                raise
+            if not hmac.compare_digest(
+                _task_row_idempotency_fingerprint(existing),
+                expected_fingerprint,
+            ):
+                raise ConflictError(
+                    message="Idempotency key reused with a different task payload.",
+                    code="IDEMPOTENCY_KEY_CONFLICT",
+                ) from None
+            return existing
 
     @staticmethod
     async def list_tasks(
@@ -422,6 +599,12 @@ class TaskOrchestratorService:
                 )
             await _resolve_task_device_workspace(
                 db, user_id=auth.user.id, preferences=payload.execution_preferences
+            )
+            await _resolve_allowed_agent_ids(
+                db,
+                user_id=auth.user.id,
+                preferences=payload.execution_preferences,
+                task_id=task.id,
             )
             task.execution_preferences_json = dict(payload.execution_preferences)
 
@@ -617,6 +800,62 @@ class TaskOrchestratorService:
             for ag, ver, _ in agent_rows
             if ver is not None
         ]
+        allowed_agent_id_set: set[uuid.UUID] | None = None
+        raw_allowed_agents = task.execution_preferences_json.get("allowed_agent_ids")
+        if raw_allowed_agents is not None:
+            if (
+                not isinstance(raw_allowed_agents, list)
+                or len(raw_allowed_agents) < 1
+                or len(raw_allowed_agents) > _MAX_ALLOWED_AGENT_IDS
+            ):
+                raise PlanningError(
+                    message=(
+                        f"execution_preferences.allowed_agent_ids must be a non-empty list of "
+                        f"1 to {_MAX_ALLOWED_AGENT_IDS} agent UUIDs."
+                    ),
+                    code="INVALID_ALLOWED_AGENTS",
+                )
+            parsed_allowed: set[uuid.UUID] = set()
+            for item in raw_allowed_agents:
+                if not isinstance(item, str):
+                    raise PlanningError(
+                        message="Invalid UUID in execution_preferences.allowed_agent_ids.",
+                        code="INVALID_ALLOWED_AGENTS",
+                    )
+                try:
+                    parsed_allowed.add(uuid.UUID(item.strip()))
+                except ValueError as exc:
+                    raise PlanningError(
+                        message="Invalid UUID in execution_preferences.allowed_agent_ids.",
+                        code="INVALID_ALLOWED_AGENTS",
+                    ) from exc
+            allowed_agent_id_set = parsed_allowed
+            allowed_id_strs = {str(agent_id) for agent_id in allowed_agent_id_set}
+            available_agents = [a for a in available_agents if a["id"] in allowed_id_strs]
+            if not available_agents:
+                transition_task_status(task, TaskStatus.FAILED)
+                task.error_json = {
+                    "code": "PLAN_NO_ALLOWED_AGENTS_AVAILABLE",
+                    "message": (
+                        "None of the task's allowed_agent_ids are currently active and accessible."
+                    ),
+                }
+                task.finished_at = datetime.now(UTC)
+                await TaskEventRecorder.record(
+                    db,
+                    task_id=task.id,
+                    user_id=task.user_id,
+                    event_type="task.failed",
+                    payload=task.error_json,
+                    redis=redis,
+                )
+                await db.commit()
+                raise PlanningError(
+                    message=(
+                        "None of the task's allowed_agent_ids are currently active and accessible."
+                    ),
+                    code="PLAN_NO_ALLOWED_AGENTS_AVAILABLE",
+                )
         disabled_tools = await AgentRegistryService.load_disabled_tool_keys(db)
         available_tools = [
             {
@@ -681,6 +920,7 @@ class TaskOrchestratorService:
                     workspace=workspace,
                     prior_error_context=prior_error_context,
                     task_id=task_id,
+                    allowed_agent_ids=allowed_agent_id_set,
                 )
             )
         except PlanningError as exc:

@@ -6,7 +6,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -140,7 +140,20 @@ class Settings(BaseSettings):
     task_default_max_retries: int = Field(default=2, ge=0, le=10)
     task_default_max_replans: int = Field(default=2, ge=0, le=5)
 
-    @field_validator("bridge_require_wss", mode="before")
+    # Milestone 5 — Realtime Task Event Stream
+    realtime_ticket_ttl_seconds: int = Field(default=30, ge=5, le=120)
+    realtime_max_connections_per_user: int = Field(default=10, ge=1, le=100)
+    realtime_max_connection_seconds: int = Field(default=900, ge=60, le=7200)
+    realtime_reconcile_interval_seconds: float = Field(default=5.0, ge=0.05, le=60.0)
+    realtime_empty_wakeup_recheck_ms: int = Field(default=150, ge=10, le=5000)
+    realtime_heartbeat_interval_seconds: float = Field(default=20.0, ge=0.1, le=120.0)
+    realtime_session_recheck_seconds: float = Field(default=30.0, ge=0.1, le=300.0)
+    realtime_handshake_timeout_seconds: float = Field(default=10.0, ge=0.1, le=30.0)
+    realtime_ticket_rate_limit_per_minute: int = Field(default=30, ge=1, le=600)
+    realtime_require_wss: bool | None = None
+    realtime_allowed_origins: list[str] | None = None
+
+    @field_validator("bridge_require_wss", "realtime_require_wss", mode="before")
     @classmethod
     def _normalize_optional_bool(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
@@ -183,6 +196,18 @@ class Settings(BaseSettings):
         if self.bridge_require_wss is not None:
             return self.bridge_require_wss
         return self.app_env in ("staging", "production")
+
+    def is_realtime_wss_required(self) -> bool:
+        """Return True when the browser task-event WebSocket must enforce wss://."""
+        if self.realtime_require_wss is not None:
+            return self.realtime_require_wss
+        return self.app_env in ("staging", "production")
+
+    def get_realtime_allowed_origins(self) -> list[str]:
+        """Return explicit realtime Origin allowlist or inherit CORS_ORIGINS."""
+        if self.realtime_allowed_origins is not None:
+            return self.realtime_allowed_origins
+        return self.cors_origins
 
     def get_execution_input_key_material(self) -> tuple[bytes, str]:
         """Derive a 32-byte AES-256-GCM key and key-version tag for execution inputs."""
@@ -244,6 +269,39 @@ class Settings(BaseSettings):
                     "CORS_ORIGINS cannot contain '*', 'null', or wildcards when credentials are "
                     "enabled."
                 )
+
+        if self.realtime_allowed_origins is not None:
+            for origin in self.realtime_allowed_origins:
+                cleaned = origin.strip()
+                if (
+                    not cleaned
+                    or cleaned == "*"
+                    or cleaned.lower() == "null"
+                    or "*" in cleaned
+                ):
+                    raise ValueError(
+                        "REALTIME_ALLOWED_ORIGINS cannot contain '*', 'null', or wildcards."
+                    )
+                parsed_rt = urlsplit(cleaned)
+                try:
+                    _ = parsed_rt.port
+                except ValueError as exc:
+                    raise ValueError(
+                        f"REALTIME_ALLOWED_ORIGINS entry has invalid port: {origin!r}"
+                    ) from exc
+                if (
+                    parsed_rt.scheme.lower() not in ("http", "https")
+                    or not parsed_rt.hostname
+                    or parsed_rt.username is not None
+                    or parsed_rt.password is not None
+                    or parsed_rt.query
+                    or parsed_rt.fragment
+                    or parsed_rt.path not in ("", "/")
+                ):
+                    raise ValueError(
+                        "REALTIME_ALLOWED_ORIGINS entries must be exact scheme://host[:port] "
+                        f"origins without path, query, fragment, or userinfo: {origin!r}"
+                    )
 
         if self.approval_default_ttl_seconds > self.approval_max_ttl_seconds:
             raise ValueError(
@@ -329,6 +387,16 @@ class Settings(BaseSettings):
                 )
             if self.bridge_require_wss is False:
                 raise ValueError("BRIDGE_REQUIRE_WSS cannot be false in staging/production.")
+            if self.realtime_require_wss is False:
+                raise ValueError("REALTIME_REQUIRE_WSS cannot be false in staging/production.")
+            if self.realtime_allowed_origins is not None:
+                for origin in self.realtime_allowed_origins:
+                    parsed_rt = urlsplit(origin.strip())
+                    if parsed_rt.scheme.lower() != "https" or not parsed_rt.hostname:
+                        raise ValueError(
+                            "REALTIME_ALLOWED_ORIGINS entries must use https:// in "
+                            f"staging/production: {origin!r}"
+                        )
             if (
                 self.web_search_provider in ("brave", "serper", "tavily")
                 and not self.web_search_api_key.strip()

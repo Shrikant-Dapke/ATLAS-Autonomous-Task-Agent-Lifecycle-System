@@ -26,6 +26,11 @@ import {
   resetSilentRefreshCache,
   SilentRefreshAbortedError,
 } from "@/lib/auth-dedup";
+import {
+  AuthedRequestFn,
+  createAuthedRequester,
+  SESSION_EXPIRED_NOTICE,
+} from "@/lib/authed-request";
 
 interface AuthContextValue {
   api: AtlasApiClient;
@@ -39,6 +44,8 @@ interface AuthContextValue {
   authNotice: string | null;
   setAuthNotice: (msg: string | null) => void;
   refreshUserData: (tokenOverride?: string | null) => Promise<void>;
+  refreshAccessToken: (failedToken?: string) => Promise<string>;
+  authedRequest: AuthedRequestFn;
   applyAuthResponse: (pair: WebAuthResponse) => Promise<void>;
   login: (payload: LoginRequest) => Promise<WebAuthResponse>;
   register: (payload: RegisterRequest) => Promise<WebAuthResponse>;
@@ -61,6 +68,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [identities, setIdentities] = useState<OAuthIdentityInfo[]>([]);
   const [isBootstrapping, setIsBootstrapping] = useState(true);
+  const isBootstrappingRef = useRef(true);
+  isBootstrappingRef.current = isBootstrapping;
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
 
@@ -221,6 +230,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     window.location.href = res.authorization_url;
   }, [accessToken, api]);
 
+  const refreshAccessToken = useCallback(
+    async (failedToken?: string): Promise<string> => {
+      // Bypass the 1500ms mount-time dedupe cache on explicit/401 refreshes so a
+      // rejected access token can never be replayed back to the caller.
+      resetSilentRefreshCache();
+      const callGen = getSilentRefreshGeneration();
+      const pair = await api.refresh();
+      if (callGen !== getSilentRefreshGeneration()) {
+        throw new SilentRefreshAbortedError();
+      }
+      if (failedToken && pair.access_token === failedToken) {
+        throw new AtlasApiError(401, "SESSION_EXPIRED", SESSION_EXPIRED_NOTICE);
+      }
+      accessTokenRef.current = pair.access_token;
+      setAccessToken(pair.access_token);
+      setUser(pair.user);
+      return pair.access_token;
+    },
+    [api],
+  );
+
+  const authedRequest = useMemo<AuthedRequestFn>(
+    () =>
+      createAuthedRequester({
+        getAccessToken: () => accessTokenRef.current,
+        isBootstrapping: () => isBootstrappingRef.current,
+        refreshToken: (failedToken) => refreshAccessToken(failedToken),
+        onAuthFailed: (reason) => {
+          clearAuthState();
+          setAuthNotice(reason ?? SESSION_EXPIRED_NOTICE);
+        },
+      }),
+    [clearAuthState, refreshAccessToken],
+  );
+
   const value = useMemo<AuthContextValue>(
     () => ({
       api,
@@ -234,6 +278,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       authNotice,
       setAuthNotice,
       refreshUserData,
+      refreshAccessToken,
+      authedRequest,
       applyAuthResponse,
       login,
       register,
@@ -252,6 +298,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isLoggingOut,
       authNotice,
       refreshUserData,
+      refreshAccessToken,
+      authedRequest,
       applyAuthResponse,
       login,
       register,

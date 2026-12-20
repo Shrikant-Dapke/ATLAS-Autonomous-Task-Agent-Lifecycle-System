@@ -2,10 +2,22 @@ import type {
   AdminUpdateUserRolesRequest,
   AdminUpdateUserStatusRequest,
   AdminUserDetail,
+  AgentItem,
   ApiErrorEnvelope,
+  ApprovalItem,
+  ApproveActionRequest,
+  CancelApprovalRequest,
+  CancelExecutionRequest,
+  CancelTaskRequest,
   ChangePasswordRequest,
+  CreateTaskRequest,
+  DashboardSummary,
   DeactivateAccountRequest,
   DeleteAccountRequest,
+  DeviceItem,
+  ExecutionArtifactItem,
+  ExecutionDetailResponse,
+  ExecutionSummary,
   ForgotPasswordRequest,
   HealthResponse,
   LoginRequest,
@@ -13,22 +25,42 @@ import type {
   OAuthIdentityInfo,
   OAuthStartResponse,
   PaginatedAdminUsers,
+  PaginatedApprovalsResponse,
   PaginatedAuditLogs,
+  PaginatedExecutionsResponse,
   PaginatedSecurityEvents,
+  PaginatedTasksResponse,
+  PlanTaskRequest,
   ReadyResponse,
+  RealtimeTicketRequest,
+  RealtimeTicketResponse,
+  ReapprovalRequest,
   RegisterRequest,
+  RejectActionRequest,
   ResendVerificationRequest,
   ResetPasswordRequest,
+  RetryExecutionRequest,
+  RetryTaskRequest,
   RoleSummary,
   SessionInfo,
+  TaskDetailResponse,
+  TaskEventsListResponse,
+  TaskSummary,
+  ToolListResponse,
   UpdatePreferencesRequest,
   UpdateProfileRequest,
+  UpdateTaskRequest,
   UserPreferences,
   UserProfile,
   UserProfileDetail,
   VerifyEmailRequest,
   WebAuthResponse,
+  WorkspaceItem,
 } from "@atlas/shared-types";
+import {
+  parseContentDispositionFilename,
+  sanitizeDownloadFilename,
+} from "./format";
 
 export class AtlasApiError extends Error {
   readonly code: string;
@@ -452,5 +484,410 @@ export class AtlasApiClient {
     if (params.offset !== undefined) qs.set("offset", String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return this.request<PaginatedAuditLogs>(`/admin/audit-logs${suffix}`, { accessToken });
+  }
+
+  // -------------------------------------------------------------------------
+  // M3 / M4 / M5 — Approvals, Executions, Tasks, Agents, Tools & Realtime
+  // -------------------------------------------------------------------------
+
+  listApprovals(
+    accessToken: string,
+    params: { user_id: string; status?: string; limit?: number; offset?: number },
+  ): Promise<PaginatedApprovalsResponse> {
+    const qs = new URLSearchParams();
+    // F5: always pass explicit user_id=<self> so admin Approval Centers stay own-scope.
+    qs.set("user_id", params.user_id);
+    if (params.status) qs.set("status", params.status);
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    return this.request<PaginatedApprovalsResponse>(`/approvals?${qs.toString()}`, {
+      accessToken,
+    });
+  }
+
+  getApproval(accessToken: string, approvalId: string): Promise<ApprovalItem> {
+    return this.request<ApprovalItem>(`/approvals/${encodeURIComponent(approvalId)}`, {
+      accessToken,
+    });
+  }
+
+  approveAction(
+    accessToken: string,
+    approvalId: string,
+    payload: Required<Pick<ApproveActionRequest, "expected_action_hash">> & {
+      expected_action_hash: string;
+      reason?: string | null;
+    },
+  ): Promise<ApprovalItem> {
+    const hash = payload.expected_action_hash?.trim() ?? "";
+    if (!/^[a-fA-F0-9]{64}$/.test(hash)) {
+      return Promise.reject(
+        new AtlasApiError(
+          400,
+          "INVALID_ACTION_HASH",
+          "Approval requires a valid 64-character SHA-256 expected_action_hash.",
+        ),
+      );
+    }
+    const body: ApproveActionRequest = {
+      expected_action_hash: hash,
+      ...(payload.reason !== undefined ? { reason: payload.reason } : {}),
+    };
+    return this.request<ApprovalItem>(
+      `/approvals/${encodeURIComponent(approvalId)}/approve`,
+      {
+        method: "POST",
+        accessToken,
+        body,
+      },
+    );
+  }
+
+  rejectAction(
+    accessToken: string,
+    approvalId: string,
+    payload: RejectActionRequest = {},
+  ): Promise<ApprovalItem> {
+    return this.request<ApprovalItem>(
+      `/approvals/${encodeURIComponent(approvalId)}/reject`,
+      {
+        method: "POST",
+        accessToken,
+        body: payload,
+      },
+    );
+  }
+
+  cancelApproval(
+    accessToken: string,
+    approvalId: string,
+    payload: CancelApprovalRequest = {},
+  ): Promise<ApprovalItem> {
+    return this.request<ApprovalItem>(
+      `/approvals/${encodeURIComponent(approvalId)}/cancel`,
+      {
+        method: "POST",
+        accessToken,
+        body: payload,
+      },
+    );
+  }
+
+  listExecutions(
+    accessToken: string,
+    params: {
+      user_id: string;
+      status?: string;
+      task_id?: string;
+      tool_name?: string;
+      limit?: number;
+      offset?: number;
+    },
+  ): Promise<PaginatedExecutionsResponse> {
+    const qs = new URLSearchParams();
+    // F5: always pass explicit user_id=<self> for own-scope Explorer views.
+    qs.set("user_id", params.user_id);
+    if (params.status) qs.set("status", params.status);
+    if (params.task_id) qs.set("task_id", params.task_id);
+    if (params.tool_name) qs.set("tool_name", params.tool_name);
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    return this.request<PaginatedExecutionsResponse>(`/executions?${qs.toString()}`, {
+      accessToken,
+    });
+  }
+
+  getExecutionDetail(
+    accessToken: string,
+    executionId: string,
+  ): Promise<ExecutionDetailResponse> {
+    return this.request<ExecutionDetailResponse>(
+      `/executions/${encodeURIComponent(executionId)}`,
+      { accessToken },
+    );
+  }
+
+  cancelExecution(
+    accessToken: string,
+    executionId: string,
+    payload: CancelExecutionRequest = {},
+  ): Promise<ExecutionSummary> {
+    return this.request<ExecutionSummary>(
+      `/executions/${encodeURIComponent(executionId)}/cancel`,
+      {
+        method: "POST",
+        accessToken,
+        body: payload,
+      },
+    );
+  }
+
+  retryExecution(
+    accessToken: string,
+    executionId: string,
+    payload: RetryExecutionRequest = {},
+  ): Promise<ExecutionSummary> {
+    return this.request<ExecutionSummary>(
+      `/executions/${encodeURIComponent(executionId)}/retry`,
+      {
+        method: "POST",
+        accessToken,
+        body: payload,
+      },
+    );
+  }
+
+  requestReapproval(
+    accessToken: string,
+    executionId: string,
+    payload: ReapprovalRequest = {},
+  ): Promise<ApprovalItem> {
+    return this.request<ApprovalItem>(
+      `/executions/${encodeURIComponent(executionId)}/reapproval`,
+      {
+        method: "POST",
+        accessToken,
+        body: payload,
+      },
+    );
+  }
+
+  listExecutionArtifacts(
+    accessToken: string,
+    executionId: string,
+  ): Promise<ExecutionArtifactItem[]> {
+    return this.request<ExecutionArtifactItem[]>(
+      `/executions/${encodeURIComponent(executionId)}/artifacts`,
+      { accessToken },
+    );
+  }
+
+  async downloadExecutionArtifact(
+    accessToken: string,
+    executionId: string,
+    artifactId: string,
+    fallbackFilename?: string,
+  ): Promise<{ blob: Blob; filename: string; mediaType: string }> {
+    const fetchImpl = this.fetchFn;
+    const res = await fetchImpl(
+      `${this.baseUrl}/executions/${encodeURIComponent(executionId)}/artifacts/${encodeURIComponent(artifactId)}`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+        credentials: "include",
+      },
+    );
+
+    if (!res.ok) {
+      const text = await res.text();
+      let parsed: unknown = null;
+      if (text) {
+        try {
+          parsed = JSON.parse(text) as unknown;
+        } catch {
+          parsed = null;
+        }
+      }
+      const envelope =
+        parsed && typeof parsed === "object"
+          ? (parsed as Partial<ApiErrorEnvelope>)
+          : null;
+      if (envelope?.error) {
+        throw new AtlasApiError(
+          res.status,
+          envelope.error.code,
+          envelope.error.message,
+          envelope.error.request_id,
+          envelope.error.details ?? {},
+        );
+      }
+      throw new AtlasApiError(
+        res.status,
+        `HTTP_${res.status}`,
+        res.statusText || "Artifact download failed",
+      );
+    }
+
+    const blob = await res.blob();
+    const headerName = parseContentDispositionFilename(
+      res.headers.get("Content-Disposition"),
+    );
+    const filename = sanitizeDownloadFilename(headerName ?? fallbackFilename);
+    const mediaType =
+      res.headers.get("Content-Type") || blob.type || "application/octet-stream";
+    return { blob, filename, mediaType };
+  }
+
+  createTask(
+    accessToken: string,
+    payload: CreateTaskRequest,
+  ): Promise<TaskSummary> {
+    return this.request<TaskSummary>("/tasks", {
+      method: "POST",
+      accessToken,
+      body: payload,
+    });
+  }
+
+  listTasks(
+    accessToken: string,
+    params: { user_id: string; status?: string; limit?: number; offset?: number },
+  ): Promise<PaginatedTasksResponse> {
+    const qs = new URLSearchParams();
+    // F5: always pass explicit user_id=<self> for own-scope task views.
+    qs.set("user_id", params.user_id);
+    if (params.status) qs.set("status", params.status);
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    return this.request<PaginatedTasksResponse>(`/tasks?${qs.toString()}`, {
+      accessToken,
+    });
+  }
+
+  getTaskDetail(
+    accessToken: string,
+    taskId: string,
+  ): Promise<TaskDetailResponse> {
+    return this.request<TaskDetailResponse>(
+      `/tasks/${encodeURIComponent(taskId)}`,
+      { accessToken },
+    );
+  }
+
+  updateTask(
+    accessToken: string,
+    taskId: string,
+    payload: UpdateTaskRequest,
+  ): Promise<TaskSummary> {
+    return this.request<TaskSummary>(`/tasks/${encodeURIComponent(taskId)}`, {
+      method: "PATCH",
+      accessToken,
+      body: payload,
+    });
+  }
+
+  planTask(
+    accessToken: string,
+    taskId: string,
+    payload: PlanTaskRequest = {},
+  ): Promise<TaskDetailResponse> {
+    return this.request<TaskDetailResponse>(
+      `/tasks/${encodeURIComponent(taskId)}/plan`,
+      {
+        method: "POST",
+        accessToken,
+        body: payload,
+      },
+    );
+  }
+
+  executeTask(
+    accessToken: string,
+    taskId: string,
+  ): Promise<TaskDetailResponse> {
+    return this.request<TaskDetailResponse>(
+      `/tasks/${encodeURIComponent(taskId)}/execute`,
+      {
+        method: "POST",
+        accessToken,
+      },
+    );
+  }
+
+  cancelTask(
+    accessToken: string,
+    taskId: string,
+    payload: CancelTaskRequest = {},
+  ): Promise<TaskSummary> {
+    return this.request<TaskSummary>(
+      `/tasks/${encodeURIComponent(taskId)}/cancel`,
+      {
+        method: "POST",
+        accessToken,
+        body: payload,
+      },
+    );
+  }
+
+  retryTask(
+    accessToken: string,
+    taskId: string,
+    payload: RetryTaskRequest = {},
+  ): Promise<TaskDetailResponse> {
+    return this.request<TaskDetailResponse>(
+      `/tasks/${encodeURIComponent(taskId)}/retry`,
+      {
+        method: "POST",
+        accessToken,
+        body: payload,
+      },
+    );
+  }
+
+  listTaskEvents(
+    accessToken: string,
+    taskId: string,
+    params: { after_sequence?: number; limit?: number } = {},
+  ): Promise<TaskEventsListResponse> {
+    const qs = new URLSearchParams();
+    if (params.after_sequence !== undefined) {
+      qs.set("after_sequence", String(params.after_sequence));
+    }
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request<TaskEventsListResponse>(
+      `/tasks/${encodeURIComponent(taskId)}/events${suffix}`,
+      { accessToken },
+    );
+  }
+
+  listAgents(accessToken: string): Promise<AgentItem[]> {
+    return this.request<AgentItem[]>("/agents", { accessToken });
+  }
+
+  getAgent(accessToken: string, agentId: string): Promise<AgentItem> {
+    return this.request<AgentItem>(`/agents/${encodeURIComponent(agentId)}`, {
+      accessToken,
+    });
+  }
+
+  listTools(
+    accessToken: string,
+    params: { category?: string; enabled_only?: boolean } = {},
+  ): Promise<ToolListResponse> {
+    const qs = new URLSearchParams();
+    if (params.category) qs.set("category", params.category);
+    if (params.enabled_only !== undefined) {
+      qs.set("enabled_only", String(params.enabled_only));
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request<ToolListResponse>(`/tools${suffix}`, { accessToken });
+  }
+
+  listDevices(accessToken: string): Promise<DeviceItem[]> {
+    return this.request<DeviceItem[]>("/devices", { accessToken });
+  }
+
+  listWorkspaces(accessToken: string): Promise<WorkspaceItem[]> {
+    return this.request<WorkspaceItem[]>("/workspaces", { accessToken });
+  }
+
+  getDashboardSummary(accessToken: string): Promise<DashboardSummary> {
+    return this.request<DashboardSummary>("/dashboard/summary", {
+      accessToken,
+    });
+  }
+
+  issueRealtimeTicket(
+    accessToken: string,
+    payload: RealtimeTicketRequest,
+  ): Promise<RealtimeTicketResponse> {
+    return this.request<RealtimeTicketResponse>("/realtime/tickets", {
+      method: "POST",
+      accessToken,
+      body: payload,
+    });
   }
 }
