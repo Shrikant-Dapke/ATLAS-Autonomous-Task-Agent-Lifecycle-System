@@ -55,6 +55,16 @@ class PermissionCode(StrEnum):
     AGENTS_READ = "agents:read"
     AGENTS_MANAGE_OWN = "agents:manage:own"
 
+    # Milestone 6 — Memory, Knowledge & Conversations (own-scope only; no :any reads)
+    MEMORIES_READ_OWN = "memories:read:own"
+    MEMORIES_WRITE_OWN = "memories:write:own"
+    MEMORIES_DELETE_OWN = "memories:delete:own"
+    KNOWLEDGE_READ_OWN = "knowledge:read:own"
+    KNOWLEDGE_WRITE_OWN = "knowledge:write:own"
+    KNOWLEDGE_DELETE_OWN = "knowledge:delete:own"
+    CONVERSATIONS_READ_OWN = "conversations:read:own"
+    CONVERSATIONS_WRITE_OWN = "conversations:write:own"
+
     # Admin permissions
     USERS_LIST = "users:list"
     USERS_READ = "users:read"
@@ -127,6 +137,46 @@ PERMISSION_METADATA: dict[PermissionCode, tuple[str, str, str]] = {
         "Create, version, and validate own custom or dynamic agents",
         "agents",
         "manage",
+    ),
+    PermissionCode.MEMORIES_READ_OWN: (
+        "List, inspect, and search own memories",
+        "memories",
+        "read",
+    ),
+    PermissionCode.MEMORIES_WRITE_OWN: (
+        "Create, update, approve, reject, and extract own memories",
+        "memories",
+        "write",
+    ),
+    PermissionCode.MEMORIES_DELETE_OWN: (
+        "Delete or archive own memories",
+        "memories",
+        "delete",
+    ),
+    PermissionCode.KNOWLEDGE_READ_OWN: (
+        "List, inspect, and search own knowledge documents and chunks",
+        "knowledge",
+        "read",
+    ),
+    PermissionCode.KNOWLEDGE_WRITE_OWN: (
+        "Upload, ingest, and re-index own knowledge documents",
+        "knowledge",
+        "write",
+    ),
+    PermissionCode.KNOWLEDGE_DELETE_OWN: (
+        "Delete own knowledge documents and stored files",
+        "knowledge",
+        "delete",
+    ),
+    PermissionCode.CONVERSATIONS_READ_OWN: (
+        "List and read own conversations and messages",
+        "conversations",
+        "read",
+    ),
+    PermissionCode.CONVERSATIONS_WRITE_OWN: (
+        "Create, update, append messages to, and delete own conversations",
+        "conversations",
+        "write",
     ),
     PermissionCode.USERS_LIST: ("List user accounts", "users", "list"),
     PermissionCode.USERS_READ: ("View user account details", "users", "read"),
@@ -211,6 +261,14 @@ _USER_PERMS: frozenset[PermissionCode] = frozenset(
         PermissionCode.TASKS_CANCEL_OWN,
         PermissionCode.AGENTS_READ,
         PermissionCode.AGENTS_MANAGE_OWN,
+        PermissionCode.MEMORIES_READ_OWN,
+        PermissionCode.MEMORIES_WRITE_OWN,
+        PermissionCode.MEMORIES_DELETE_OWN,
+        PermissionCode.KNOWLEDGE_READ_OWN,
+        PermissionCode.KNOWLEDGE_WRITE_OWN,
+        PermissionCode.KNOWLEDGE_DELETE_OWN,
+        PermissionCode.CONVERSATIONS_READ_OWN,
+        PermissionCode.CONVERSATIONS_WRITE_OWN,
     }
 )
 

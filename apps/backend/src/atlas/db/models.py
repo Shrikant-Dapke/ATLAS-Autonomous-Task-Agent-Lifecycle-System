@@ -12,8 +12,11 @@ from atlas.auth.models import (
 )
 from atlas.autonomy.models import PolicyDecisionRecord
 from atlas.bridge.models import Device, UserWorkspace
+from atlas.conversations.models import Conversation, ConversationMessage
 from atlas.db.base import Base
 from atlas.execution.models import Execution, ExecutionArtifact, ToolInvocation
+from atlas.knowledge.models import DocumentChunk, KnowledgeDocument
+from atlas.memory.models import Memory, TaskMemoryRetrieval
 from atlas.rbac.models import Permission, Role, RolePermission, UserRole
 from atlas.tasks.models import Task, TaskEvent, TaskPlan, TaskStep
 from atlas.tools.models import ToolDefinitionRecord
@@ -27,10 +30,15 @@ __all__ = [
     "Approval",
     "AuditLog",
     "Base",
+    "Conversation",
+    "ConversationMessage",
     "Device",
+    "DocumentChunk",
     "EmailVerificationToken",
     "Execution",
     "ExecutionArtifact",
+    "KnowledgeDocument",
+    "Memory",
     "OAuthIdentity",
     "PasswordResetToken",
     "Permission",
@@ -39,6 +47,7 @@ __all__ = [
     "RolePermission",
     "Task",
     "TaskEvent",
+    "TaskMemoryRetrieval",
     "TaskPlan",
     "TaskStep",
     "ToolDefinitionRecord",

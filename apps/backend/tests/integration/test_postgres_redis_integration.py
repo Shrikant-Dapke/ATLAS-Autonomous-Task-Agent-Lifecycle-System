@@ -68,6 +68,15 @@ EXPECTED_PLANNING_TABLES = {
     "task_events",
 }
 
+EXPECTED_M6_TABLES = {
+    "conversations",
+    "conversation_messages",
+    "knowledge_documents",
+    "document_chunks",
+    "memories",
+    "task_memory_retrievals",
+}
+
 
 @pytest.mark.integration
 @pytest.mark.asyncio
@@ -97,12 +106,13 @@ async def test_real_postgres_connectivity_m1_tables_and_pgvector() -> None:
                 | EXPECTED_M2_TABLES
                 | EXPECTED_M3_TABLES
                 | EXPECTED_PLANNING_TABLES
+                | EXPECTED_M6_TABLES
             ).issubset(set(rows))
 
             alembic_ver = (
                 await conn.execute(sa.text("SELECT version_num FROM alembic_version"))
             ).scalar_one()
-            assert alembic_ver == "0004_intelligence_planning"
+            assert alembic_ver == "0005_m6_memory_knowledge"
 
             role_names = set(
                 (await conn.execute(sa.text("SELECT name FROM roles"))).scalars().all()
@@ -111,7 +121,25 @@ async def test_real_postgres_connectivity_m1_tables_and_pgvector() -> None:
             perm_count = (
                 await conn.execute(sa.text("SELECT count(*) FROM permissions"))
             ).scalar_one()
-            assert perm_count == 43
+            assert perm_count == 51
+
+            pg_indexes = set(
+                (
+                    await conn.execute(
+                        sa.text(
+                            "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'"
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert {
+                "idx_memories_embedding_hnsw",
+                "idx_document_chunks_embedding_hnsw",
+                "idx_memories_search_tsv",
+                "idx_document_chunks_search_tsv",
+            }.issubset(pg_indexes)
 
             available = (
                 await conn.execute(
@@ -406,7 +434,13 @@ async def test_real_postgres_m1_to_m2_upgrade_and_clean_roundtrip() -> None:
                 ).scalar_one()
                 assert pref_count == 2
 
-            # 3) Downgrade 0004 -> M3 -> M2 -> M1 -> base -> head on PostgreSQL
+            # 3) Downgrade 0005 -> 0004 -> M3 -> M2 -> M1 -> base -> head on PostgreSQL
+            await asyncio.to_thread(command.downgrade, cfg, "0004_intelligence_planning")
+            async with temp_engine.connect() as conn:
+                m4_perm_count = (
+                    await conn.execute(sa.text("SELECT count(*) FROM permissions"))
+                ).scalar_one()
+                assert m4_perm_count == 43
             await asyncio.to_thread(command.downgrade, cfg, "0003_m3_tools_execution_engine")
             async with temp_engine.connect() as conn:
                 m3_perm_count = (
@@ -440,11 +474,29 @@ async def test_real_postgres_m1_to_m2_upgrade_and_clean_roundtrip() -> None:
                     | EXPECTED_M2_TABLES
                     | EXPECTED_M3_TABLES
                     | EXPECTED_PLANNING_TABLES
+                    | EXPECTED_M6_TABLES
                 ).issubset(tables)
                 final_perm_count = (
                     await conn.execute(sa.text("SELECT count(*) FROM permissions"))
                 ).scalar_one()
-                assert final_perm_count == 43
+                assert final_perm_count == 51
+                final_indexes = set(
+                    (
+                        await conn.execute(
+                            sa.text(
+                                "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                assert {
+                    "idx_memories_embedding_hnsw",
+                    "idx_document_chunks_embedding_hnsw",
+                    "idx_memories_search_tsv",
+                    "idx_document_chunks_search_tsv",
+                }.issubset(final_indexes)
         finally:
             await temp_engine.dispose()
     finally:

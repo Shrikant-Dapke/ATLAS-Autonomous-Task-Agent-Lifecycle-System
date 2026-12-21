@@ -19,7 +19,7 @@ from atlas.rbac.service import RBACService
 
 def test_rbac_permission_matrix_and_hierarchy() -> None:
     # Every defined PermissionCode must have metadata and belong to SUPER_ADMIN
-    assert len(PermissionCode) == 43
+    assert len(PermissionCode) == 51
     assert set(PERMISSION_METADATA.keys()) == set(PermissionCode)
     assert ROLE_PERMISSIONS[RoleName.SUPER_ADMIN] == frozenset(PermissionCode)
 
@@ -30,6 +30,24 @@ def test_rbac_permission_matrix_and_hierarchy() -> None:
     assert PermissionCode.APPROVALS_CANCEL_ANY in ROLE_PERMISSIONS[RoleName.SUPER_ADMIN]
     assert PermissionCode.APPROVALS_CANCEL_ANY not in ROLE_PERMISSIONS[RoleName.ADMIN]
     assert PermissionCode.APPROVALS_DECIDE_OWN in ROLE_PERMISSIONS[RoleName.USER]
+
+    # M6 privacy-by-design: own-scope only, zero :any personal memory/knowledge/conv reads
+    assert "memories:read:any" not in all_perm_values
+    assert "knowledge:read:any" not in all_perm_values
+    assert "conversations:read:any" not in all_perm_values
+    for code in (
+        PermissionCode.MEMORIES_READ_OWN,
+        PermissionCode.MEMORIES_WRITE_OWN,
+        PermissionCode.MEMORIES_DELETE_OWN,
+        PermissionCode.KNOWLEDGE_READ_OWN,
+        PermissionCode.KNOWLEDGE_WRITE_OWN,
+        PermissionCode.KNOWLEDGE_DELETE_OWN,
+        PermissionCode.CONVERSATIONS_READ_OWN,
+        PermissionCode.CONVERSATIONS_WRITE_OWN,
+    ):
+        assert code in ROLE_PERMISSIONS[RoleName.USER]
+        assert code in ROLE_PERMISSIONS[RoleName.ADMIN]
+        assert code in ROLE_PERMISSIONS[RoleName.SUPER_ADMIN]
 
     # Strict monotonic subset: USER < ADMIN < SUPER_ADMIN
     assert ROLE_PERMISSIONS[RoleName.USER] < ROLE_PERMISSIONS[RoleName.ADMIN]

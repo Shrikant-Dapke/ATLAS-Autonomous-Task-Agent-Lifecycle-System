@@ -33,6 +33,7 @@ def create_default_provider_registry(settings: Settings) -> ProviderRegistry:
             api_key=settings.gemini_api_key,
             default_model=settings.gemini_default_model,
             embedding_model=settings.gemini_embedding_model,
+            embedding_dimensions=settings.memory_embedding_dimensions,
         )
     )
     return registry

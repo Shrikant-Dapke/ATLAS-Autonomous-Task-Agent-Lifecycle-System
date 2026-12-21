@@ -15,6 +15,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_DEV_JWT_SECRET = "dev-only-insecure-secret-change-in-production-min-32-bytes"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_EMBEDDING_MODEL = "gemini-embedding-001"
+DEFAULT_EMBEDDING_DIMENSIONS = 768
 PROJECT_ROOT = Path(__file__).resolve().parents[5]
 ROOT_ENV_FILE = PROJECT_ROOT / ".env"
 BACKEND_ENV_FILE = PROJECT_ROOT / "apps" / "backend" / ".env"
@@ -103,7 +105,7 @@ class Settings(BaseSettings):
     llm_default_provider: Literal["gemini", "mock"] = "gemini"
     gemini_api_key: str = ""
     gemini_default_model: str = DEFAULT_GEMINI_MODEL
-    gemini_embedding_model: str = "text-embedding-004"
+    gemini_embedding_model: str = DEFAULT_GEMINI_EMBEDDING_MODEL
 
     # Milestone 3 — Tools, Execution, Approvals, Bridge & Sandbox
     artifacts_dir: str = "./data/artifacts"
@@ -152,6 +154,24 @@ class Settings(BaseSettings):
     realtime_ticket_rate_limit_per_minute: int = Field(default=30, ge=1, le=600)
     realtime_require_wss: bool | None = None
     realtime_allowed_origins: list[str] | None = None
+
+    # Milestone 6 — Memory & Knowledge Core
+    knowledge_dir: str = "./data/knowledge"
+    knowledge_max_bytes: int = Field(default=5_242_880, ge=1024, le=20_971_520)
+    knowledge_max_pdf_pages: int = Field(default=100, ge=1, le=500)
+    knowledge_max_text_chars: int = Field(default=500_000, ge=1000, le=2_000_000)
+    knowledge_max_chunks_per_doc: int = Field(default=500, ge=1, le=2000)
+    knowledge_chunk_size_chars: int = Field(default=1000, ge=200, le=4000)
+    knowledge_chunk_overlap_chars: int = Field(default=150, ge=0, le=1000)
+    knowledge_inline_index_max_bytes: int = Field(default=262_144, ge=0, le=5_242_880)
+    memory_cloud_embeddings_enabled: bool = True
+    memory_embedding_dimensions: int = Field(
+        default=DEFAULT_EMBEDDING_DIMENSIONS, ge=8, le=3072
+    )
+    memory_retrieval_max_memories: int = Field(default=8, ge=1, le=50)
+    memory_retrieval_max_chunks: int = Field(default=6, ge=1, le=50)
+    memory_context_max_chars: int = Field(default=6000, ge=500, le=24000)
+    memory_excerpt_max_chars: int = Field(default=800, ge=100, le=2000)
 
     @field_validator("bridge_require_wss", "realtime_require_wss", mode="before")
     @classmethod
@@ -310,6 +330,11 @@ class Settings(BaseSettings):
         if self.execution_default_timeout_seconds > self.execution_max_timeout_seconds:
             raise ValueError(
                 "EXECUTION_DEFAULT_TIMEOUT_SECONDS cannot exceed EXECUTION_MAX_TIMEOUT_SECONDS."
+            )
+        if self.knowledge_chunk_overlap_chars >= self.knowledge_chunk_size_chars:
+            raise ValueError(
+                "KNOWLEDGE_CHUNK_OVERLAP_CHARS must be strictly less than "
+                "KNOWLEDGE_CHUNK_SIZE_CHARS."
             )
         if self.bridge_presence_ttl_seconds <= self.bridge_heartbeat_interval_seconds:
             raise ValueError(

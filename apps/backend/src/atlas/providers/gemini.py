@@ -8,7 +8,11 @@ from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 from pydantic import ValidationError as PydanticValidationError
 
-from atlas.core.config import DEFAULT_GEMINI_MODEL
+from atlas.core.config import (
+    DEFAULT_EMBEDDING_DIMENSIONS,
+    DEFAULT_GEMINI_EMBEDDING_MODEL,
+    DEFAULT_GEMINI_MODEL,
+)
 from atlas.providers.base import (
     EmbeddingResponse,
     LLMProvider,
@@ -37,12 +41,14 @@ class GeminiAdapter(LLMProvider):
         *,
         api_key: str,
         default_model: str = DEFAULT_GEMINI_MODEL,
-        embedding_model: str = "text-embedding-004",
+        embedding_model: str = DEFAULT_GEMINI_EMBEDDING_MODEL,
+        embedding_dimensions: int = DEFAULT_EMBEDDING_DIMENSIONS,
         client: Any | None = None,
     ) -> None:
         self._api_key = api_key
         self._default_model = default_model
         self._embedding_model = embedding_model
+        self._embedding_dimensions = embedding_dimensions
         self._client = client
 
     def _get_client(self) -> Any:
@@ -201,14 +207,23 @@ class GeminiAdapter(LLMProvider):
             finish_reason=self._extract_finish_reason(response),
         )
 
-    async def embed(self, texts: list[str], model: str | None = None) -> EmbeddingResponse:
+    async def embed(
+        self,
+        texts: list[str],
+        model: str | None = None,
+        *,
+        output_dimensionality: int | None = None,
+    ) -> EmbeddingResponse:
         client = self._get_client()
         target_model = model or self._embedding_model
+        target_dims = output_dimensionality or self._embedding_dimensions
+        config = genai_types.EmbedContentConfig(output_dimensionality=target_dims)
         started = time.perf_counter()
         try:
             response = await client.aio.models.embed_content(
                 model=target_model,
                 contents=texts,
+                config=config,
             )
         except genai_errors.APIError as exc:
             raise self._map_api_error(exc) from exc

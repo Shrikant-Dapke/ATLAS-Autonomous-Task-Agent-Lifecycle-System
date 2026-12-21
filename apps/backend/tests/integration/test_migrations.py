@@ -47,8 +47,21 @@ EXPECTED_PLANNING_TABLES = {
     "task_events",
 }
 
+EXPECTED_M6_TABLES = {
+    "conversations",
+    "conversation_messages",
+    "knowledge_documents",
+    "document_chunks",
+    "memories",
+    "task_memory_retrievals",
+}
+
 EXPECTED_ALL_TABLES = (
-    EXPECTED_M1_TABLES | EXPECTED_M2_TABLES | EXPECTED_M3_TABLES | EXPECTED_PLANNING_TABLES
+    EXPECTED_M1_TABLES
+    | EXPECTED_M2_TABLES
+    | EXPECTED_M3_TABLES
+    | EXPECTED_PLANNING_TABLES
+    | EXPECTED_M6_TABLES
 )
 
 
@@ -88,7 +101,19 @@ def test_alembic_m1_m2_m3_upgrade_downgrade_roundtrip(tmp_path: Path) -> None:
         }
         assert seeded_roles == {"SUPER_ADMIN", "ADMIN", "USER"}
         perm_count = conn.execute(sa.text("SELECT count(*) FROM permissions")).scalar_one()
-        assert perm_count == 43
+        assert perm_count == 51
+    engine.dispose()
+
+    # Downgrade 0005 -> 0004
+    command.downgrade(cfg, "0004_intelligence_planning")
+    engine = create_engine(sync_url)
+    tables_at_m4 = set(inspect(engine).get_table_names())
+    assert (
+        EXPECTED_M1_TABLES | EXPECTED_M2_TABLES | EXPECTED_M3_TABLES | EXPECTED_PLANNING_TABLES
+    ).issubset(tables_at_m4)
+    assert EXPECTED_M6_TABLES.isdisjoint(tables_at_m4)
+    with engine.connect() as conn:
+        assert conn.execute(sa.text("SELECT count(*) FROM permissions")).scalar_one() == 43
     engine.dispose()
 
     # Downgrade 0004 -> M3
@@ -134,7 +159,7 @@ def test_alembic_m1_m2_m3_upgrade_downgrade_roundtrip(tmp_path: Path) -> None:
     tables_after_reup = set(inspect(engine).get_table_names())
     assert EXPECTED_ALL_TABLES.issubset(tables_after_reup)
     with engine.connect() as conn:
-        assert conn.execute(sa.text("SELECT count(*) FROM permissions")).scalar_one() == 43
+        assert conn.execute(sa.text("SELECT count(*) FROM permissions")).scalar_one() == 51
     engine.dispose()
 
 
@@ -247,3 +272,45 @@ def test_alembic_0004_preserves_valid_m3_data_and_rejects_dangling_exec_refs(
 
     with pytest.raises(RuntimeError, match="Cannot safely apply 0004_intelligence_planning"):
         command.upgrade(cfg_bad, "head")
+
+
+def test_alembic_0005_nullifies_dangling_task_conversation_id(tmp_path: Path) -> None:
+    import uuid
+
+    backend_dir = Path(__file__).resolve().parents[2]
+    db_path = tmp_path / "m4_dangling_conv.db"
+    sync_url = f"sqlite:///{db_path.as_posix()}"
+    async_url = f"sqlite+aiosqlite:///{db_path.as_posix()}"
+
+    cfg = Config(str(backend_dir / "alembic.ini"))
+    cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", async_url)
+
+    command.upgrade(cfg, "0004_intelligence_planning")
+    eng = create_engine(sync_url)
+    user_id = str(uuid.uuid4())
+    task_id = str(uuid.uuid4())
+    with eng.begin() as conn:
+        conn.execute(
+            sa.text("INSERT INTO users (id, email) VALUES (:uid, 'm4conv@example.com')"),
+            {"uid": user_id},
+        )
+        conn.execute(
+            sa.text(
+                "INSERT INTO tasks (id, user_id, conversation_id, title, objective, "
+                "execution_preferences_json) VALUES (:tid, :uid, :cid, 'Test', 'Obj', '{}')"
+            ),
+            {"tid": task_id, "uid": user_id, "cid": str(uuid.uuid4())},
+        )
+    eng.dispose()
+
+    command.upgrade(cfg, "head")
+    eng_after = create_engine(sync_url)
+    with eng_after.connect() as conn:
+        row = conn.execute(
+            sa.text("SELECT id, conversation_id FROM tasks WHERE id = :tid"),
+            {"tid": task_id},
+        ).one()
+        assert row[0] == task_id
+        assert row[1] is None
+    eng_after.dispose()

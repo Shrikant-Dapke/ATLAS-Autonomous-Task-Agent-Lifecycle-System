@@ -83,7 +83,13 @@ class LLMProvider(ABC):
         """Generate and validate a response conforming to `schema`."""
 
     @abstractmethod
-    async def embed(self, texts: list[str], model: str | None = None) -> EmbeddingResponse:
+    async def embed(
+        self,
+        texts: list[str],
+        model: str | None = None,
+        *,
+        output_dimensionality: int | None = None,
+    ) -> EmbeddingResponse:
         """Generate dense vector embeddings for `texts`."""
 
     @abstractmethod

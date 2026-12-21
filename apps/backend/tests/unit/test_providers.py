@@ -6,7 +6,12 @@ import pytest
 from google.genai import errors as genai_errors
 from pydantic import BaseModel, Field
 
-from atlas.core.config import DEFAULT_GEMINI_MODEL, Settings
+from atlas.core.config import (
+    DEFAULT_EMBEDDING_DIMENSIONS,
+    DEFAULT_GEMINI_EMBEDDING_MODEL,
+    DEFAULT_GEMINI_MODEL,
+    Settings,
+)
 from atlas.providers import (
     GeminiAdapter,
     LLMMessage,
@@ -48,8 +53,10 @@ class _FakeAsyncModels:
             candidates=[SimpleNamespace(finish_reason="STOP")],
         )
 
-    async def embed_content(self, *, model: str, contents: object) -> object:
-        self.last_call = {"model": model, "contents": contents}
+    async def embed_content(
+        self, *, model: str, contents: object, config: object | None = None
+    ) -> object:
+        self.last_call = {"model": model, "contents": contents, "config": config}
         if self.next_error is not None:
             raise self.next_error
         return SimpleNamespace(
@@ -90,6 +97,10 @@ async def test_mock_provider_generate_structured_embed_and_health() -> None:
     assert emb.dimensions == 8
     assert len(emb.embeddings[0]) == 8
 
+    emb_768 = await provider.embed(["hello world"], output_dimensionality=768)
+    assert emb_768.dimensions == 768
+    assert len(emb_768.embeddings[0]) == 768
+
     health = await provider.health_check()
     assert health.healthy is True
 
@@ -127,8 +138,15 @@ async def test_gemini_adapter_generate_and_structured_output() -> None:
     assert models.last_call["config"].response_schema is SamplePlanStep
 
     emb = await adapter.embed(["atlas memory"])
+    assert emb.model == DEFAULT_GEMINI_EMBEDDING_MODEL
+    assert DEFAULT_GEMINI_EMBEDDING_MODEL == "gemini-embedding-001"
+    assert models.last_call["model"] == "gemini-embedding-001"
+    assert models.last_call["config"].output_dimensionality == DEFAULT_EMBEDDING_DIMENSIONS
     assert emb.dimensions == 3
     assert emb.embeddings == [[0.1, 0.2, 0.3]]
+
+    await adapter.embed(["atlas memory"], output_dimensionality=512)
+    assert models.last_call["config"].output_dimensionality == 512
 
     health = await adapter.health_check()
     assert health.healthy is True

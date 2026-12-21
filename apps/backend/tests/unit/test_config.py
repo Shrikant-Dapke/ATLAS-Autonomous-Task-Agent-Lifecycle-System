@@ -419,3 +419,35 @@ def test_root_env_file_path_and_loading(tmp_path, monkeypatch) -> None:  # type:
     monkeypatch.setenv("GEMINI_API_KEY", "process-env-precedence")
     overridden = Settings(_env_file=env_file)
     assert overridden.gemini_api_key == "process-env-precedence"
+
+
+def test_m6_embedding_and_knowledge_settings_validation() -> None:
+    defaults = Settings(app_env="test")
+    assert defaults.gemini_embedding_model == "gemini-embedding-001"
+    assert defaults.memory_embedding_dimensions == 768
+    assert defaults.memory_cloud_embeddings_enabled is True
+    assert defaults.knowledge_max_bytes == 5_242_880
+
+    override = Settings(
+        app_env="test",
+        gemini_embedding_model="custom-embed-model",
+        memory_embedding_dimensions=512,
+        memory_cloud_embeddings_enabled=False,
+    )
+    assert override.gemini_embedding_model == "custom-embed-model"
+    assert override.memory_embedding_dimensions == 512
+    assert override.memory_cloud_embeddings_enabled is False
+
+    with pytest.raises(ValidationError):
+        Settings(
+            app_env="test",
+            knowledge_chunk_size_chars=500,
+            knowledge_chunk_overlap_chars=500,
+        )
+
+    with pytest.raises(ValidationError):
+        Settings(
+            app_env="test",
+            knowledge_chunk_size_chars=500,
+            knowledge_chunk_overlap_chars=600,
+        )

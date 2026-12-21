@@ -29,7 +29,9 @@ class Task(Base):
         sa.Uuid(as_uuid=True), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
     conversation_id: Mapped[uuid.UUID | None] = mapped_column(
-        sa.Uuid(as_uuid=True), nullable=True
+        sa.Uuid(as_uuid=True),
+        sa.ForeignKey("conversations.id", ondelete="SET NULL", name="fk_tasks_conversation_id"),
+        nullable=True,
     )
     title: Mapped[str] = mapped_column(sa.Text, nullable=False)
     objective: Mapped[str] = mapped_column(sa.Text, nullable=False)

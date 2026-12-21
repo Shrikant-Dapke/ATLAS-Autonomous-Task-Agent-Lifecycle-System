@@ -95,17 +95,24 @@ class MockLLMProvider(LLMProvider):
             finish_reason="stop",
         )
 
-    async def embed(self, texts: list[str], model: str | None = None) -> EmbeddingResponse:
+    async def embed(
+        self,
+        texts: list[str],
+        model: str | None = None,
+        *,
+        output_dimensionality: int | None = None,
+    ) -> EmbeddingResponse:
+        dims = output_dimensionality or self._embedding_dim
         vectors: list[list[float]] = []
         for text in texts:
             digest = hashlib.sha256(text.encode("utf-8")).digest()
-            vec = [round(digest[i % len(digest)] / 255.0, 6) for i in range(self._embedding_dim)]
+            vec = [round(digest[i % len(digest)] / 255.0, 6) for i in range(dims)]
             vectors.append(vec)
         return EmbeddingResponse(
             provider=self.provider_name,
             model=model or f"{self._default_model}-embed",
             embeddings=vectors,
-            dimensions=self._embedding_dim,
+            dimensions=dims,
             latency_ms=0.5,
         )
 
