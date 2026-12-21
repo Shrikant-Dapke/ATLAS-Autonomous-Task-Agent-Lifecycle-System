@@ -61,6 +61,7 @@ vi.mock("next/link", () => ({
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/tasks/task-1",
+  useSearchParams: () => new URLSearchParams(),
   useRouter: () => ({
     push: vi.fn(),
     replace: vi.fn(),
@@ -361,7 +362,7 @@ describe("TaskDetailPage and TaskDetailView", () => {
       screen.getByRole("link", { name: "Open in Execution Explorer" }),
     ).toHaveAttribute("href", "/executions?task_id=task-1");
 
-    expect(mockStart).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(mockStart).toHaveBeenCalledTimes(1));
     expect(capturedStreamOptions?.taskId).toBe("task-1");
 
     unmount();

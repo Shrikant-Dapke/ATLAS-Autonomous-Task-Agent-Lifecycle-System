@@ -4,10 +4,53 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import type { SecurityEvent } from "@atlas/shared-types";
 import { AppShell } from "@/components/AppShell";
 import { ProtectedRoute } from "@/components/ProtectedRoute";
+import { AccountSubNav, useToast } from "@/components/shell";
 import { useAuth } from "@/lib/auth-context";
+import { formatDateTime } from "@/lib/format";
+import { TONE_BADGE_CLASSES } from "@/lib/status-maps";
+
+function formatSecurityEventLabel(eventType: string): string {
+  const words = eventType
+    .replace(/[._-]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (!words.length) return eventType;
+  return words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+}
+
+function getInitials(name: string | null | undefined, email: string): string {
+  if (name && name.trim()) {
+    const parts = name.trim().split(/\s+/);
+    if (parts.length >= 2) {
+      return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    }
+    return name.trim().slice(0, 2).toUpperCase();
+  }
+  return email.slice(0, 2).toUpperCase() || "U";
+}
+
+function summarizeAccess(roles: readonly string[]): string {
+  if (roles.includes("SUPER_ADMIN")) {
+    return "Full platform governance, system agent management, and workspace control.";
+  }
+  if (roles.includes("ADMIN")) {
+    return "User administration, audit oversight, and full personal workspace access.";
+  }
+  return "Standard workspace access for missions, approvals, executions, and custom agents.";
+}
 
 function ProfileContent() {
-  const { api, accessToken, profile, identities, refreshUserData, startGoogleOAuth } = useAuth();
+  const {
+    api,
+    accessToken,
+    profile,
+    identities,
+    refreshUserData,
+    startGoogleOAuth,
+    authedRequest,
+  } = useAuth();
+  const { pushToast } = useToast();
 
   const [fullName, setFullName] = useState("");
   const [bio, setBio] = useState("");
@@ -37,15 +80,19 @@ function ProfileContent() {
     if (!accessToken) return;
     setEventsLoading(true);
     try {
-      const res = await api.listSecurityEvents(accessToken, { limit: 15, offset: 0 });
+      const res = await authedRequest((token) =>
+        api.listSecurityEvents(token, { limit: 15, offset: 0 }),
+      );
       setEvents(res.items);
       setEventsTotal(res.total);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load security events.");
+      setError(
+        err instanceof Error ? err.message : "Failed to load security events.",
+      );
     } finally {
       setEventsLoading(false);
     }
-  }, [accessToken, api]);
+  }, [accessToken, api, authedRequest]);
 
   useEffect(() => {
     void loadEvents();
@@ -53,23 +100,28 @@ function ProfileContent() {
 
   const handleSaveProfile = async (e: FormEvent) => {
     e.preventDefault();
-    if (!accessToken) return;
+    if (!accessToken || saving) return;
     setError(null);
     setNotice(null);
     setSaving(true);
     try {
-      await api.updateProfile(accessToken, {
-        full_name: fullName.trim() || null,
-        bio: bio.trim() || null,
-        avatar_url: avatarUrl.trim() || null,
-        timezone: timezone.trim() || "UTC",
-        locale: locale.trim() || "en-US",
-      });
-      await refreshUserData(accessToken);
+      await authedRequest((token) =>
+        api.updateProfile(token, {
+          full_name: fullName.trim() || null,
+          bio: bio.trim() || null,
+          avatar_url: avatarUrl.trim() || null,
+          timezone: timezone.trim() || "UTC",
+          locale: locale.trim() || "en-US",
+        }),
+      );
+      await refreshUserData();
       await loadEvents();
       setNotice("Profile updated.");
+      pushToast({ tone: "success", title: "Profile updated" });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update profile.");
+      setError(
+        err instanceof Error ? err.message : "Failed to update profile.",
+      );
     } finally {
       setSaving(false);
     }
@@ -82,8 +134,13 @@ function ProfileContent() {
     try {
       const res = await api.resendVerification({ email: profile.email });
       setNotice(res.message);
+      pushToast({ tone: "info", title: "Verification email requested" });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to resend verification email.");
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to resend verification email.",
+      );
     }
   };
 
@@ -92,12 +149,17 @@ function ProfileContent() {
     setError(null);
     setNotice(null);
     try {
-      const res = await api.unlinkOAuthIdentity(accessToken, provider);
-      await refreshUserData(accessToken);
+      const res = await authedRequest((token) =>
+        api.unlinkOAuthIdentity(token, provider),
+      );
+      await refreshUserData();
       await loadEvents();
       setNotice(res.message);
+      pushToast({ tone: "success", title: "Account unlinked" });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to unlink OAuth identity.");
+      setError(
+        err instanceof Error ? err.message : "Unable to unlink OAuth identity.",
+      );
     }
   };
 
@@ -105,131 +167,177 @@ function ProfileContent() {
 
   return (
     <div className="space-y-6">
+      <AccountSubNav />
+
       {notice && (
-        <p className="rounded-lg border border-emerald-700 bg-emerald-950/60 px-4 py-3 text-sm text-emerald-200">
+        <p
+          role="status"
+          className="rounded-xl border border-[var(--atlas-status-ok)]/40 bg-[var(--atlas-status-ok-soft)] px-4 py-3 text-xs text-[var(--atlas-status-ok)]"
+        >
           {notice}
         </p>
       )}
       {error && (
-        <p className="rounded-lg border border-rose-700 bg-rose-950/60 px-4 py-3 text-sm text-rose-200">
+        <p
+          role="alert"
+          className="rounded-xl border border-[var(--atlas-status-danger)]/45 bg-[var(--atlas-status-danger-soft)] px-4 py-3 text-xs text-[var(--atlas-status-danger)]"
+        >
           {error}
         </p>
       )}
 
-      <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-6 space-y-4">
+      {/* Identity Overview */}
+      <section className="rounded-2xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="text-base font-semibold text-white">{profile.email}</h2>
-            <p className="text-xs text-slate-400">
-              Account status: <span className="text-slate-200">{profile.account_status}</span> ·{" "}
-              {profile.email_verified ? (
-                <span className="text-emerald-400">Verified</span>
-              ) : (
-                <span className="text-amber-400">Unverified</span>
-              )}
-            </p>
+          <div className="flex items-center gap-4 min-w-0">
+            <span
+              aria-hidden="true"
+              className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-[var(--atlas-accent-primary)]/40 bg-[var(--atlas-accent-primary-soft)] font-mono text-sm font-bold text-[var(--atlas-accent-primary)]"
+            >
+              {getInitials(profile.full_name, profile.email)}
+            </span>
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="truncate text-lg font-semibold text-[var(--atlas-text-primary)]">
+                  {profile.full_name || profile.email}
+                </h2>
+                <span
+                  className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                    profile.email_verified
+                      ? TONE_BADGE_CLASSES.success
+                      : TONE_BADGE_CLASSES.warning
+                  }`}
+                >
+                  {profile.email_verified ? "Verified" : "Unverified"}
+                </span>
+                {profile.roles.map((r) => (
+                  <span
+                    key={r}
+                    className="rounded-full border border-[var(--atlas-accent-secondary)]/35 bg-[var(--atlas-accent-secondary)]/10 px-2 py-0.5 text-[10px] font-medium text-[var(--atlas-accent-secondary)]"
+                  >
+                    {r}
+                  </span>
+                ))}
+              </div>
+              <p className="truncate text-xs text-[var(--atlas-text-secondary)]">
+                {profile.email} &middot; Account {profile.account_status}
+              </p>
+              <p className="text-xs text-[var(--atlas-text-muted)]">
+                {summarizeAccess(profile.roles)}
+              </p>
+            </div>
           </div>
+
           {!profile.email_verified && (
             <button
               type="button"
               onClick={() => void handleResendVerification()}
-              className="rounded-lg border border-amber-600 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-950"
+              className="rounded-lg border border-[var(--atlas-status-warn)]/45 bg-[var(--atlas-status-warn-soft)] px-3 py-1.5 text-xs font-medium text-[var(--atlas-status-warn)] hover:brightness-110"
             >
               Resend Verification Email
             </button>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="text-slate-400">Assigned Roles:</span>
-          {profile.roles.map((r) => (
-            <span
-              key={r}
-              className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-0.5 font-medium text-cyan-300"
-            >
-              {r}
-            </span>
-          ))}
-        </div>
-
-        <div className="space-y-1.5">
-          <p className="text-xs text-slate-400">Effective Permissions ({profile.permissions.length}):</p>
-          <div className="flex flex-wrap gap-1.5">
+        {/* Raw RBAC codes collapsed by default — never dumped on main profile view */}
+        <details className="rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/50 px-4 py-3 text-xs">
+          <summary className="cursor-pointer select-none font-medium text-[var(--atlas-text-secondary)] hover:text-[var(--atlas-text-primary)]">
+            Technical Access &amp; Permissions ({profile.permissions.length})
+          </summary>
+          <div className="mt-3 flex flex-wrap gap-1.5 border-t border-[var(--atlas-border-subtle)] pt-3">
             {profile.permissions.map((perm) => (
               <code
                 key={perm}
-                className="rounded border border-slate-800 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-300"
+                className="rounded-md border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--atlas-text-secondary)]"
               >
                 {perm}
               </code>
             ))}
           </div>
-        </div>
+        </details>
       </section>
 
-      <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-6 space-y-4">
-        <h2 className="text-base font-semibold text-white">Profile Details</h2>
-        <form onSubmit={handleSaveProfile} className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label className="block text-xs text-slate-400">Full Name</label>
+      {/* Profile Details */}
+      <section className="rounded-2xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] p-5 sm:p-6 space-y-4">
+        <div>
+          <h2 className="text-base font-semibold text-[var(--atlas-text-primary)]">
+            Profile Details
+          </h2>
+          <p className="mt-0.5 text-xs text-[var(--atlas-text-muted)]">
+            Keep your operator identity, timezone, and locale current.
+          </p>
+        </div>
+        <form onSubmit={handleSaveProfile} className="grid gap-4 sm:grid-cols-2 text-xs">
+          <div className="space-y-1">
+            <label className="block font-medium text-[var(--atlas-text-secondary)]">
+              Full Name
+            </label>
             <input
               type="text"
               maxLength={120}
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
               placeholder="Ada Lovelace"
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+              className="w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 text-sm text-[var(--atlas-text-primary)] focus:border-[var(--atlas-accent-primary)] focus:outline-none"
             />
           </div>
-          <div>
-            <label className="block text-xs text-slate-400">Avatar URL (https://)</label>
+          <div className="space-y-1">
+            <label className="block font-medium text-[var(--atlas-text-secondary)]">
+              Avatar URL (https://)
+            </label>
             <input
               type="url"
               maxLength={512}
               value={avatarUrl}
               onChange={(e) => setAvatarUrl(e.target.value)}
               placeholder="https://example.com/avatar.png"
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+              className="w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 text-sm text-[var(--atlas-text-primary)] focus:border-[var(--atlas-accent-primary)] focus:outline-none"
             />
           </div>
-          <div>
-            <label className="block text-xs text-slate-400">Timezone (IANA)</label>
+          <div className="space-y-1">
+            <label className="block font-medium text-[var(--atlas-text-secondary)]">
+              Timezone (IANA)
+            </label>
             <input
               type="text"
               maxLength={64}
               value={timezone}
               onChange={(e) => setTimezone(e.target.value)}
               placeholder="UTC"
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+              className="w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 font-mono text-xs text-[var(--atlas-text-primary)] focus:border-[var(--atlas-accent-primary)] focus:outline-none"
             />
           </div>
-          <div>
-            <label className="block text-xs text-slate-400">Locale (BCP-47)</label>
+          <div className="space-y-1">
+            <label className="block font-medium text-[var(--atlas-text-secondary)]">
+              Locale (BCP-47)
+            </label>
             <input
               type="text"
               maxLength={32}
               value={locale}
               onChange={(e) => setLocale(e.target.value)}
               placeholder="en-US"
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+              className="w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 font-mono text-xs text-[var(--atlas-text-primary)] focus:border-[var(--atlas-accent-primary)] focus:outline-none"
             />
           </div>
-          <div className="sm:col-span-2">
-            <label className="block text-xs text-slate-400">Bio</label>
+          <div className="space-y-1 sm:col-span-2">
+            <label className="block font-medium text-[var(--atlas-text-secondary)]">
+              Bio
+            </label>
             <textarea
               rows={3}
               maxLength={500}
               value={bio}
               onChange={(e) => setBio(e.target.value)}
               placeholder="Short bio about your workspace or role"
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+              className="w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 text-sm text-[var(--atlas-text-primary)] focus:border-[var(--atlas-accent-primary)] focus:outline-none"
             />
           </div>
           <div className="sm:col-span-2">
             <button
               type="submit"
               disabled={saving}
-              className="rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+              className="rounded-lg bg-[var(--atlas-accent-primary)] px-4 py-2 text-xs font-semibold text-slate-950 transition-colors hover:brightness-110 disabled:opacity-50"
             >
               {saving ? "Saving..." : "Save Profile"}
             </button>
@@ -237,34 +345,55 @@ function ProfileContent() {
         </form>
       </section>
 
-      <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-6 space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold text-white">Linked OAuth Accounts</h2>
+      {/* Linked OAuth Accounts */}
+      <section className="rounded-2xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-[var(--atlas-text-primary)]">
+              Connected Sign-In Accounts
+            </h2>
+            <p className="mt-0.5 text-xs text-[var(--atlas-text-muted)]">
+              External OAuth identities linked to your ATLAS account.
+            </p>
+          </div>
           <button
             type="button"
             onClick={() => void startGoogleOAuth()}
-            className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-white hover:bg-slate-700"
+            className="rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--atlas-text-primary)] hover:bg-[var(--atlas-bg-elevated)]"
           >
             Link Google Account
           </button>
         </div>
+
+        <p className="rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/60 px-3.5 py-2.5 text-[11px] text-[var(--atlas-text-muted)]">
+          Google Sign-In and account linking require server-configured Google
+          OAuth credentials and have not been verified against live Google
+          servers in this environment.
+        </p>
+
         {identities.length === 0 ? (
-          <p className="text-xs text-slate-400">No external OAuth identities linked.</p>
+          <p className="text-xs text-[var(--atlas-text-muted)]">
+            No external OAuth identities linked.
+          </p>
         ) : (
           <div className="space-y-2">
             {identities.map((item) => (
               <div
                 key={item.id}
-                className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-4 py-2.5 text-xs"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/60 px-4 py-3 text-xs"
               >
                 <div>
-                  <span className="font-semibold uppercase text-slate-100">{item.provider}</span>{" "}
-                  <span className="text-slate-400">· {item.email}</span>
+                  <span className="font-semibold uppercase text-[var(--atlas-text-primary)]">
+                    {item.provider}
+                  </span>{" "}
+                  <span className="text-[var(--atlas-text-secondary)]">
+                    &middot; {item.email}
+                  </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => void handleUnlinkOAuth(item.provider)}
-                  className="rounded border border-rose-800 px-2.5 py-1 text-rose-300 hover:bg-rose-950"
+                  className="rounded-lg border border-[var(--atlas-status-danger)]/45 bg-[var(--atlas-status-danger-soft)] px-2.5 py-1 text-xs font-medium text-[var(--atlas-status-danger)] hover:brightness-110"
                 >
                   Unlink
                 </button>
@@ -274,51 +403,75 @@ function ProfileContent() {
         )}
       </section>
 
-      <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-6 space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold text-white">
-            Account Security Events ({eventsTotal})
-          </h2>
+      {/* Account Security Events */}
+      <section className="rounded-2xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] p-5 sm:p-6 space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-[var(--atlas-text-primary)]">
+              Recent Security Activity ({eventsTotal})
+            </h2>
+            <p className="mt-0.5 text-xs text-[var(--atlas-text-muted)]">
+              Sign-in, profile, and account security events for your identity.
+            </p>
+          </div>
           <button
             type="button"
             onClick={() => void loadEvents()}
-            className="text-xs text-cyan-400 hover:underline"
+            className="text-xs font-medium text-[var(--atlas-accent-primary)] hover:underline"
           >
             Refresh
           </button>
         </div>
         {eventsLoading ? (
-          <p className="text-xs text-slate-400">Loading security events...</p>
+          <p className="text-xs text-[var(--atlas-text-muted)]">
+            Loading security activity...
+          </p>
         ) : events.length === 0 ? (
-          <p className="text-xs text-slate-400">No security events recorded yet.</p>
+          <p className="text-xs text-[var(--atlas-text-muted)]">
+            No security events recorded yet.
+          </p>
         ) : (
-          <div className="space-y-2">
+          <ul className="space-y-2">
             {events.map((ev) => (
-              <div
+              <li
                 key={ev.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-4 py-2 text-xs"
+                className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/60 px-4 py-3 text-xs"
               >
-                <div>
-                  <span className="font-medium text-slate-100">{ev.event_type}</span>
-                  <span
-                    className={`ml-2 rounded px-1.5 py-0.5 text-[10px] uppercase ${
-                      ev.severity === "critical"
-                        ? "bg-rose-950 text-rose-300"
-                        : ev.severity === "warning"
-                          ? "bg-amber-950 text-amber-300"
-                          : "bg-slate-800 text-slate-300"
-                    }`}
-                  >
-                    {ev.severity}
-                  </span>
-                  <p className="text-slate-400">IP: {ev.ip_address || "n/a"}</p>
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-[var(--atlas-text-primary)]">
+                      {formatSecurityEventLabel(ev.event_type)}
+                    </span>
+                    <span
+                      className={`rounded-full border px-2 py-0.5 text-[10px] font-medium uppercase ${
+                        ev.severity === "critical"
+                          ? TONE_BADGE_CLASSES.danger
+                          : ev.severity === "warning"
+                            ? TONE_BADGE_CLASSES.warning
+                            : TONE_BADGE_CLASSES.neutral
+                      }`}
+                    >
+                      {ev.severity}
+                    </span>
+                  </div>
+                  <details className="text-[11px] text-[var(--atlas-text-muted)]">
+                    <summary className="cursor-pointer select-none hover:text-[var(--atlas-text-secondary)]">
+                      Technical details
+                    </summary>
+                    <p className="mt-1 font-mono">
+                      Event: {ev.event_type} &middot; IP: {ev.ip_address || "n/a"}
+                    </p>
+                  </details>
                 </div>
-                <span className="text-slate-500">
-                  {new Date(ev.created_at).toLocaleString()}
-                </span>
-              </div>
+                <time
+                  dateTime={ev.created_at}
+                  className="tabular-nums text-[11px] text-[var(--atlas-text-muted)] shrink-0"
+                >
+                  {formatDateTime(ev.created_at)}
+                </time>
+              </li>
             ))}
-          </div>
+          </ul>
         )}
       </section>
     </div>
@@ -327,7 +480,10 @@ function ProfileContent() {
 
 export default function ProfilePage() {
   return (
-    <AppShell title="User Profile" subtitle="Inspect and manage your ATLAS identity and security activity.">
+    <AppShell
+      title="User Profile"
+      subtitle="Manage your ATLAS identity, connected accounts, and security activity."
+    >
       <ProtectedRoute>
         <ProfileContent />
       </ProtectedRoute>

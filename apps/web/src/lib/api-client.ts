@@ -3,6 +3,8 @@ import type {
   AdminUpdateUserStatusRequest,
   AdminUserDetail,
   AgentItem,
+  AgentValidationResponse,
+  AgentVersionItem,
   ApiErrorEnvelope,
   ApprovalItem,
   ApproveActionRequest,
@@ -10,6 +12,9 @@ import type {
   CancelExecutionRequest,
   CancelTaskRequest,
   ChangePasswordRequest,
+  CreateAgentRequest,
+  CreateAgentVersionRequest,
+  CreateDynamicAgentRequest,
   CreateTaskRequest,
   DashboardSummary,
   DeactivateAccountRequest,
@@ -47,12 +52,14 @@ import type {
   TaskEventsListResponse,
   TaskSummary,
   ToolListResponse,
+  UpdateAgentRequest,
   UpdatePreferencesRequest,
   UpdateProfileRequest,
   UpdateTaskRequest,
   UserPreferences,
   UserProfile,
   UserProfileDetail,
+  ValidateAgentRequest,
   VerifyEmailRequest,
   WebAuthResponse,
   WorkspaceItem,
@@ -843,14 +850,82 @@ export class AtlasApiClient {
     );
   }
 
-  listAgents(accessToken: string): Promise<AgentItem[]> {
-    return this.request<AgentItem[]>("/agents", { accessToken });
+  listAgents(
+    accessToken: string,
+    params: { includeInactive?: boolean } = {},
+  ): Promise<AgentItem[]> {
+    const suffix = params.includeInactive ? "?include_inactive=true" : "";
+    return this.request<AgentItem[]>(`/agents${suffix}`, { accessToken });
   }
 
   getAgent(accessToken: string, agentId: string): Promise<AgentItem> {
     return this.request<AgentItem>(`/agents/${encodeURIComponent(agentId)}`, {
       accessToken,
     });
+  }
+
+  createAgent(
+    accessToken: string,
+    payload: CreateAgentRequest,
+  ): Promise<AgentItem> {
+    return this.request<AgentItem>("/agents", {
+      method: "POST",
+      accessToken,
+      body: payload,
+    });
+  }
+
+  createDynamicAgent(
+    accessToken: string,
+    payload: CreateDynamicAgentRequest,
+  ): Promise<AgentItem> {
+    return this.request<AgentItem>("/agents/dynamic", {
+      method: "POST",
+      accessToken,
+      body: payload,
+    });
+  }
+
+  updateAgent(
+    accessToken: string,
+    agentId: string,
+    payload: UpdateAgentRequest,
+  ): Promise<AgentItem> {
+    return this.request<AgentItem>(`/agents/${encodeURIComponent(agentId)}`, {
+      method: "PATCH",
+      accessToken,
+      body: payload,
+    });
+  }
+
+  createAgentVersion(
+    accessToken: string,
+    agentId: string,
+    payload: CreateAgentVersionRequest,
+  ): Promise<AgentVersionItem> {
+    return this.request<AgentVersionItem>(
+      `/agents/${encodeURIComponent(agentId)}/versions`,
+      {
+        method: "POST",
+        accessToken,
+        body: payload,
+      },
+    );
+  }
+
+  validateAgent(
+    accessToken: string,
+    agentId: string,
+    payload: ValidateAgentRequest,
+  ): Promise<AgentValidationResponse> {
+    return this.request<AgentValidationResponse>(
+      `/agents/${encodeURIComponent(agentId)}/validate`,
+      {
+        method: "POST",
+        accessToken,
+        body: payload,
+      },
+    );
   }
 
   listTools(

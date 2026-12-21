@@ -400,7 +400,8 @@ async function registerUserViaUi(page, fullName, email, password) {
   await page.getByPlaceholder("Minimum 10 characters with letters & numbers").fill(password);
   await page.getByPlaceholder("Repeat password").fill(password);
   await page.getByRole("button", { name: "Register" }).click();
-  await page.waitForURL(/\/profile$/, { timeout: 15_000 });
+  await page.getByRole("heading", { name: "Command Center" }).waitFor({ timeout: 15_000 });
+  assert.match(page.url(), /\/dashboard$/, "Expected redirect to /dashboard after registration");
 }
 
 async function main() {
@@ -501,30 +502,54 @@ async function main() {
     assert.ok(refreshCookie && refreshCookie.httpOnly, "atlas_refresh_token must be HttpOnly");
 
     await pageA.goto(`${BASE_URL}/dashboard`, { waitUntil: "domcontentloaded" });
-    await pageA.getByText("Operations Dashboard").waitFor({ timeout: 15_000 });
+    await pageA.getByRole("heading", { name: "Command Center" }).waitFor({ timeout: 15_000 });
     await pageA.getByText("No tasks yet").waitFor({ timeout: 15_000 });
     await pageA.getByText("No pending approvals", { exact: true }).first().waitFor({ timeout: 15_000 });
     const createFirstLink = pageA.getByRole("link", { name: "Create your first task" });
     assert.equal(await createFirstLink.getAttribute("href"), "/tasks/new");
     console.log("[PASS] Journey 1: Auth & empty dashboard verified");
 
-    // Journey 2: Read-Only Agent Catalog
+    // Journey 2: RBAC-Gated Agent Hub & Agent Studio (built-ins strictly read-only for USER; custom agent create/validate/version)
     await pageA.goto(`${BASE_URL}/agents`, { waitUntil: "domcontentloaded" });
     await pageA.getByText("Research Agent").waitFor({ timeout: 15_000 });
     await pageA.getByText("Developer Agent").waitFor({ timeout: 10_000 });
     await pageA.getByText("Data Analyst Agent").waitFor({ timeout: 10_000 });
     await pageA.getByText("Document Agent").waitFor({ timeout: 10_000 });
-    const mutationControls = await pageA
-      .locator("main button, main a")
-      .allTextContents();
-    for (const text of mutationControls) {
-      assert.equal(
-        /create|edit|delete|archive|new agent/i.test(text),
-        false,
-        `Agent catalog must be read-only; found control: ${text}`,
-      );
-    }
-    console.log("[PASS] Journey 2: Read-only agent catalog verified");
+
+    // Open a built-in agent in Agent Studio and verify zero mutation controls for standard USER
+    await pageA.getByRole("link", { name: "Inspect Agent" }).first().click();
+    await pageA.waitForURL(/\/agents\/[0-9a-f-]+$/i, { timeout: 15_000 });
+    await pageA.getByText("System Built-in (Read-Only)").waitFor({ timeout: 10_000 });
+    assert.equal(await pageA.getByRole("tab", { name: /Edit & Validate/i }).count(), 0);
+    assert.equal(await pageA.getByRole("button", { name: "Archive Agent" }).count(), 0);
+
+    // Return to Agent Hub, create a custom agent, validate & publish immutable v2
+    await pageA.goto(`${BASE_URL}/agents`, { waitUntil: "domcontentloaded" });
+    await pageA.getByRole("button", { name: "+ New Agent" }).click();
+    const drawer = pageA.getByRole("dialog", { name: "Create Custom Agent" });
+    await drawer.getByLabel("Agent Name").fill("E2E QA Specialist");
+    await drawer.getByLabel("Description").fill("Validates outputs in Wave 5 E2E.");
+    await drawer.getByLabel("System Instructions").fill("Check results carefully and never fabricate metrics.");
+    await drawer.getByLabel(/Capabilities/i).fill("qa_review");
+    await drawer.getByRole("button", { name: "Add" }).click();
+    await drawer.locator("label", { hasText: "data.csv_analyze" }).locator("input[type='checkbox']").check();
+    await drawer.getByRole("button", { name: "Create Agent (v1)" }).click();
+
+    await pageA.getByRole("heading", { name: "E2E QA Specialist" }).waitFor({ timeout: 15_000 });
+    await pageA.getByRole("link", { name: "Manage in Studio" }).first().click();
+    await pageA.waitForURL(/\/agents\/[0-9a-f-]+$/i, { timeout: 15_000 });
+    await pageA.getByRole("tab", { name: /Edit & Validate/i }).click();
+    const publishV2Btn = pageA.getByRole("button", { name: "Publish Version v2" });
+    assert.equal(await publishV2Btn.isDisabled(), true, "Publish must be disabled before validation");
+    await pageA.getByLabel("System Instructions").fill("Check results thoroughly and verify every statistic.");
+    await pageA.getByRole("button", { name: "Validate Definition" }).click();
+    await pageA.getByText(/Definition Validated/i).waitFor({ timeout: 10_000 });
+    assert.equal(await publishV2Btn.isDisabled(), false, "Publish must enable after valid server check");
+    await publishV2Btn.click();
+    await pageA.getByRole("button", { name: "Confirm Publish v2" }).click();
+    await pageA.getByText("v2", { exact: true }).first().waitFor({ timeout: 10_000 });
+    await pageA.getByText("v1", { exact: true }).first().waitFor({ timeout: 10_000 });
+    console.log("[PASS] Journey 2: RBAC-gated Agent Hub & Agent Studio create/validate/version verified");
 
     // Journey 3: Task Builder (Create, Plan, Preview, Execute)
     await pageA.goto(`${BASE_URL}/tasks/new`, { waitUntil: "domcontentloaded" });

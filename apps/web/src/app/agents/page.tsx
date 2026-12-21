@@ -1,187 +1,274 @@
 "use client";
 
-import { useState } from "react";
-import type { AgentItem } from "@atlas/shared-types";
+import { useMemo, useState } from "react";
+import type { AgentItem, ToolDefinitionItem } from "@atlas/shared-types";
 import { AppShell } from "@/components/AppShell";
 import { ProtectedRoute } from "@/components/ProtectedRoute";
 import {
-  EmptyState,
-  ErrorState,
-  HashChip,
-  LoadingState,
-} from "@/components/ui";
+  AgentCard,
+  AgentCreateDrawer,
+  canCreateAgent,
+  canManageAgent,
+} from "@/components/agents";
+import { useToast } from "@/components/shell";
+import { EmptyState, ErrorState, LoadingState } from "@/components/ui";
+import { AtlasApiError } from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
 import { formatDateTime } from "@/lib/format";
 import { useApiResource } from "@/lib/use-api-resource";
+import { hasPermission } from "@/lib/validation";
 
-function AgentCard({ agent }: { agent: AgentItem }) {
-  const [showVersions, setShowVersions] = useState(false);
-  const latest = agent.latest_version;
-  const versions = agent.versions;
+type TypeFilter = "all" | "builtin" | "custom";
+type SortOption = "name_asc" | "updated_desc" | "versions_desc";
 
-  return (
-    <article className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 space-y-4 text-xs">
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-3">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-semibold text-white">{agent.name}</h2>
-            <span className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[11px] text-slate-300">
-              {agent.slug}
-            </span>
-          </div>
-          {agent.description && (
-            <p className="text-slate-300 whitespace-pre-wrap break-words">
-              {agent.description}
-            </p>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="rounded-full border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-0.5 text-[11px] font-medium text-cyan-200">
-            {agent.agent_type}
-          </span>
-          <span
-            className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
-              agent.status === "active"
-                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
-                : "border-slate-700 bg-slate-800 text-slate-300"
-            }`}
-          >
-            {agent.status}
-          </span>
-        </div>
-      </div>
+function AgentsHubContent() {
+  const { api, user, profile, authedRequest } = useAuth();
+  const { pushToast } = useToast();
+  const permissions = profile?.permissions;
 
-      {latest ? (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-mono text-[11px] text-slate-300">
-              Latest Version: v{latest.version}
-            </span>
-            <HashChip hash={latest.definition_hash} label="Definition Hash" />
-          </div>
+  const canCreate = canCreateAgent(permissions);
+  const canReadTools =
+    hasPermission(permissions, "tools:read") &&
+    typeof api?.listTools === "function";
+  const canCreateTasks = hasPermission(permissions, "tasks:create");
 
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3 space-y-1.5">
-              <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                Capabilities
-              </h3>
-              <div className="flex flex-wrap gap-1.5">
-                {latest.capabilities.map((cap) => (
-                  <span
-                    key={cap}
-                    className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-200"
-                  >
-                    {cap}
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3 space-y-1.5">
-              <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                Allowed Tools
-              </h3>
-              <div className="flex flex-wrap gap-1.5">
-                {latest.allowed_tools.map((tool) => (
-                  <span
-                    key={tool}
-                    className="rounded border border-cyan-800/70 bg-cyan-950/30 px-2 py-0.5 font-mono text-[11px] text-cyan-200"
-                  >
-                    {tool}
-                  </span>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {Object.keys(latest.execution_limits ?? {}).length > 0 && (
-            <div className="flex flex-wrap gap-3 text-[11px] text-slate-400">
-              {Object.entries(latest.execution_limits).map(([key, val]) => (
-                <span key={key} className="font-mono">
-                  {key}: <strong className="text-slate-200">{String(val)}</strong>
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-      ) : (
-        <p className="text-slate-400">No active version published.</p>
-      )}
-
-      {versions.length > 0 && (
-        <div className="border-t border-slate-800 pt-3 space-y-2">
-          <button
-            type="button"
-            aria-expanded={showVersions}
-            onClick={() => setShowVersions((prev) => !prev)}
-            className="text-xs font-medium text-cyan-300 hover:underline"
-          >
-            {showVersions
-              ? "Hide version history"
-              : `Show version history (${versions.length})`}
-          </button>
-          {showVersions && (
-            <ul className="space-y-2">
-              {versions.map((ver) => (
-                <li
-                  key={ver.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-[11px]"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono font-medium text-slate-100">
-                      v{ver.version}
-                    </span>
-                    <span className="text-slate-400">
-                      {ver.is_active ? "active" : "inactive"}
-                    </span>
-                    <span className="text-slate-500">
-                      {formatDateTime(ver.created_at)}
-                    </span>
-                  </div>
-                  <HashChip hash={ver.definition_hash} />
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
-    </article>
-  );
-}
-
-function AgentsCatalogContent() {
-  const { api, user } = useAuth();
+  const [includeInactive, setIncludeInactive] = useState(false);
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
+  const [search, setSearch] = useState("");
+  const [sortBy, setSortBy] = useState<SortOption>("name_asc");
+  const [createOpen, setCreateOpen] = useState(false);
 
   const { data, error, isLoading, isRefreshing, lastUpdatedAt, refetch } =
     useApiResource<AgentItem[]>(
-      (token) => api.listAgents(token),
-      [user?.id],
-      {
-        enabled: Boolean(user?.id),
-      },
+      (token) =>
+        includeInactive
+          ? api.listAgents(token, { includeInactive: true })
+          : api.listAgents(token),
+      [user?.id, includeInactive],
+      { enabled: Boolean(user?.id) },
     );
+
+  // Best-effort tool catalog for the Create Custom Agent drawer.
+  const { data: toolsData } = useApiResource<ToolDefinitionItem[]>(
+    async (token) => {
+      try {
+        const res = await api.listTools(token, { enabled_only: true });
+        return res.items;
+      } catch (err) {
+        if (err instanceof AtlasApiError && err.status === 401) throw err;
+        return [];
+      }
+    },
+    [user?.id],
+    { enabled: Boolean(user?.id && canCreate && canReadTools) },
+  );
+
+  const counts = useMemo(() => {
+    const items = data ?? [];
+    let active = 0;
+    let builtin = 0;
+    let custom = 0;
+    for (const a of items) {
+      if (a.status === "active") active += 1;
+      if (a.agent_type === "builtin") builtin += 1;
+      else custom += 1;
+    }
+    return { total: items.length, active, builtin, custom };
+  }, [data]);
+
+  const visibleAgents = useMemo(() => {
+    const items = data ?? [];
+    const q = search.trim().toLowerCase();
+    const filtered = items.filter((agent) => {
+      if (typeFilter === "builtin" && agent.agent_type !== "builtin") {
+        return false;
+      }
+      if (typeFilter === "custom" && agent.agent_type === "builtin") {
+        return false;
+      }
+      if (q) {
+        const latest = agent.latest_version;
+        const haystack = [
+          agent.name,
+          agent.slug,
+          agent.description,
+          ...(latest?.capabilities ?? []),
+          ...(latest?.allowed_tools ?? []),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const sorted = [...filtered];
+    if (sortBy === "updated_desc") {
+      sorted.sort(
+        (a, b) =>
+          new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
+      );
+    } else if (sortBy === "versions_desc") {
+      sorted.sort((a, b) => b.versions.length - a.versions.length);
+    } else {
+      sorted.sort((a, b) => a.name.localeCompare(b.name));
+    }
+    return sorted;
+  }, [data, search, typeFilter, sortBy]);
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-xs text-slate-400">
-          Read-only catalog of built-in and user-owned agents available for task
-          planning. Agent management is deferred beyond M5.
-        </p>
-        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
-          {lastUpdatedAt && <span>Updated {formatDateTime(lastUpdatedAt)}</span>}
-          <button
-            type="button"
-            disabled={isRefreshing}
-            onClick={() => void refetch()}
-            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+      {/* Fleet Overview KPIs */}
+      <section
+        aria-label="Agent fleet overview"
+        className="grid grid-cols-2 gap-3 lg:grid-cols-4"
+      >
+        <div className="rounded-2xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] p-4">
+          <p className="text-[11px] font-medium uppercase tracking-wider text-[var(--atlas-text-muted)]">
+            Accessible Agents
+          </p>
+          <p className="mt-1.5 text-2xl font-semibold tabular-nums text-[var(--atlas-text-primary)]">
+            {data ? counts.total : "—"}
+          </p>
+          <p className="mt-1 text-[11px] text-[var(--atlas-text-muted)]">
+            {includeInactive ? "Includes archived/expired" : "Active scope"}
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] p-4">
+          <p className="text-[11px] font-medium uppercase tracking-wider text-[var(--atlas-text-muted)]">
+            Active Ready
+          </p>
+          <p className="mt-1.5 text-2xl font-semibold tabular-nums text-[var(--atlas-status-ok)]">
+            {data ? counts.active : "—"}
+          </p>
+          <p className="mt-1 text-[11px] text-[var(--atlas-text-muted)]">
+            Available for planning
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] p-4">
+          <p className="text-[11px] font-medium uppercase tracking-wider text-[var(--atlas-text-muted)]">
+            System Built-in
+          </p>
+          <p className="mt-1.5 text-2xl font-semibold tabular-nums text-[var(--atlas-accent-secondary)]">
+            {data ? counts.builtin : "—"}
+          </p>
+          <p className="mt-1 text-[11px] text-[var(--atlas-text-muted)]">
+            Platform managed
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] p-4">
+          <p className="text-[11px] font-medium uppercase tracking-wider text-[var(--atlas-text-muted)]">
+            Custom / Owned
+          </p>
+          <p className="mt-1.5 text-2xl font-semibold tabular-nums text-[var(--atlas-accent-primary)]">
+            {data ? counts.custom : "—"}
+          </p>
+          <p className="mt-1 text-[11px] text-[var(--atlas-text-muted)]">
+            Immutable versioned
+          </p>
+        </div>
+      </section>
+
+      {/* Toolbar: Search, Filters, Sort, Include Inactive & New Agent */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div
+            role="group"
+            aria-label="Filter agents by type"
+            className="inline-flex rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)] p-1"
           >
-            {isRefreshing ? "Refreshing..." : "Refresh"}
-          </button>
+            {(
+              [
+                { value: "all", label: "All" },
+                { value: "builtin", label: "Built-in" },
+                { value: "custom", label: "Custom" },
+              ] as const
+            ).map((opt) => {
+              const selected = typeFilter === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => setTypeFilter(opt.value)}
+                  className={`rounded-lg px-3 py-1 text-xs font-medium transition-colors ${
+                    selected
+                      ? "border border-[var(--atlas-accent-primary)]/40 bg-[var(--atlas-accent-primary-soft)] text-[var(--atlas-accent-primary)]"
+                      : "text-[var(--atlas-text-secondary)] hover:text-[var(--atlas-text-primary)]"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {lastUpdatedAt && (
+              <span className="text-[11px] tabular-nums text-[var(--atlas-text-muted)]">
+                Updated {formatDateTime(lastUpdatedAt)}
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={isRefreshing}
+              onClick={() => void refetch()}
+              className="rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--atlas-text-primary)] hover:bg-[var(--atlas-bg-elevated)] disabled:opacity-50"
+            >
+              {isRefreshing ? "Refreshing..." : "Refresh"}
+            </button>
+            {canCreate && (
+              <button
+                type="button"
+                onClick={() => setCreateOpen(true)}
+                className="rounded-lg border border-[var(--atlas-accent-primary)]/50 bg-[var(--atlas-accent-primary)] px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition-colors hover:brightness-110"
+              >
+                + New Agent
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--atlas-border-subtle)] pt-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <input
+              type="search"
+              aria-label="Search agents"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search name, slug, capability, or tool..."
+              className="w-64 max-w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-1.5 text-xs text-[var(--atlas-text-primary)] placeholder:text-[var(--atlas-text-muted)] focus:border-[var(--atlas-accent-primary)] focus:outline-none"
+            />
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--atlas-text-secondary)]">
+              <input
+                type="checkbox"
+                checked={includeInactive}
+                onChange={(e) => setIncludeInactive(e.target.checked)}
+              />
+              Show archived &amp; expired
+            </label>
+          </div>
+
+          <label className="flex items-center gap-2 text-xs text-[var(--atlas-text-muted)]">
+            Sort:
+            <select
+              aria-label="Sort agents"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as SortOption)}
+              className="rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-2.5 py-1 text-xs text-[var(--atlas-text-primary)] focus:border-[var(--atlas-accent-primary)] focus:outline-none"
+            >
+              <option value="name_asc">Name (A&ndash;Z)</option>
+              <option value="updated_desc">Recently updated</option>
+              <option value="versions_desc">Most versions</option>
+            </select>
+          </label>
         </div>
       </div>
 
-      {isLoading && <LoadingState label="Loading agent catalog..." rows={3} />}
+      {isLoading && <LoadingState label="Loading agent hub..." rows={3} />}
 
       {!isLoading && error !== null && (
         <ErrorState
@@ -193,19 +280,67 @@ function AgentsCatalogContent() {
 
       {!isLoading && error === null && data && (
         <>
-          {data.length === 0 ? (
+          {visibleAgents.length === 0 ? (
             <EmptyState
-              title="No agents available"
-              description="Built-in and user-owned agents accessible to your account will appear here."
+              title={
+                data.length === 0
+                  ? "No agents available"
+                  : "No agents match your filters"
+              }
+              description={
+                data.length === 0
+                  ? "Built-in and user-owned agents accessible to your account will appear here."
+                  : "Try clearing your search query or switching the type filter."
+              }
+              action={
+                data.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch("");
+                      setTypeFilter("all");
+                    }}
+                    className="rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--atlas-text-primary)]"
+                  >
+                    Clear Filters
+                  </button>
+                ) : undefined
+              }
             />
           ) : (
-            <div className="grid grid-cols-1 gap-4">
-              {data.map((agent) => (
-                <AgentCard key={agent.id} agent={agent} />
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              {visibleAgents.map((agent) => (
+                <AgentCard
+                  key={agent.id}
+                  agent={agent}
+                  canManage={canManageAgent(agent, user?.id, permissions)}
+                  showLaunchLink={canCreateTasks}
+                />
               ))}
             </div>
           )}
         </>
+      )}
+
+      {canCreate && (
+        <AgentCreateDrawer
+          open={createOpen}
+          tools={toolsData ?? []}
+          onClose={() => setCreateOpen(false)}
+          onCreate={async (payload) => {
+            const created = await authedRequest((token) =>
+              api.createAgent(token, payload),
+            );
+            setCreateOpen(false);
+            pushToast({
+              tone: "success",
+              title: "Custom agent created",
+              description: `${created.name} (v1) is now ready in Agent Studio.`,
+            });
+            await refetch();
+            return created;
+          }}
+        />
       )}
     </div>
   );
@@ -214,11 +349,11 @@ function AgentsCatalogContent() {
 export default function AgentsPage() {
   return (
     <AppShell
-      title="Agent Catalog"
-      subtitle="Browse available built-in and custom agents, their capabilities, allowed tools, and immutable versions."
+      title="Agent Hub"
+      subtitle="Discover built-in platform agents, create custom agents, validate definitions, and manage immutable versions."
     >
       <ProtectedRoute requiredPermission="agents:read">
-        <AgentsCatalogContent />
+        <AgentsHubContent />
       </ProtectedRoute>
     </AppShell>
   );

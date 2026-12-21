@@ -609,6 +609,21 @@ export interface CreateDynamicAgentRequest extends CreateAgentVersionRequest {
   slug?: string | null;
 }
 
+export interface UpdateAgentRequest {
+  name?: string;
+  description?: string;
+  status?: "active" | "archived" | "expired";
+}
+
+export type ValidateAgentRequest = CreateAgentVersionRequest;
+
+export interface AgentValidationResponse {
+  valid: boolean;
+  errors: string[];
+  normalized_tools: string[];
+  definition_hash: string | null;
+}
+
 export interface CreateTaskRequest {
   objective: string;
   title?: string | null;
