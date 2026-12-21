@@ -17,6 +17,7 @@ from atlas.workers.jobs import (
     advance_task_job,
     execute_tool_job,
     expire_approvals_job,
+    expire_memories_job,
     plan_task_job,
 )
 
@@ -72,10 +73,14 @@ class WorkerSettings:
         health_ping_job,
         execute_tool_job,
         expire_approvals_job,
+        expire_memories_job,
         plan_task_job,
         advance_task_job,
     ]
-    cron_jobs = [cron(expire_approvals_job, second=0)]
+    cron_jobs = [
+        cron(expire_approvals_job, second=0),
+        cron(expire_memories_job, second=30),
+    ]
     on_startup = on_startup
     on_shutdown = on_shutdown
     redis_settings = build_redis_settings()

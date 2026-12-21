@@ -470,6 +470,15 @@ class UserService:
         ):
             await self._db.execute(sa.delete(model).where(model.user_id == user.id))
 
+        # GDPR purge for M6 data (user row is anonymized in-place; CASCADE does not fire).
+        from atlas.memory.service import MemoryService
+
+        await MemoryService.purge_user_m6_data(
+            self._db,
+            user_id=user.id,
+            knowledge_dir=self._settings.knowledge_dir,
+        )
+
     # -----------------------------------------------------------------------
     # Administrative Operations
     # -----------------------------------------------------------------------

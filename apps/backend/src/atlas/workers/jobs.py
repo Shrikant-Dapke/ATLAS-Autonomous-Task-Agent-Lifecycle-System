@@ -18,6 +18,7 @@ from atlas.db.redis import get_redis_client
 from atlas.db.session import get_session_factory
 from atlas.execution.artifacts import ArtifactStore
 from atlas.execution.service import ExecutionRuntimeService
+from atlas.memory.service import MemoryService
 from atlas.providers.registry import ProviderRegistry, create_default_provider_registry
 from atlas.rbac.service import RBACService
 from atlas.tasks.models import Task
@@ -198,4 +199,16 @@ async def expire_approvals_job(ctx: dict[str, Any]) -> dict[str, int]:
             )
     if expired_count > 0:
         logger.info("arq_expired_stale_approvals", count=expired_count)
+    return {"expired_count": expired_count}
+
+
+async def expire_memories_job(ctx: dict[str, Any]) -> dict[str, int]:
+    """Periodic sweeper marking expired memories and purging their embedding vectors."""
+    session_factory: async_sessionmaker[AsyncSession] = (
+        ctx.get("session_factory") or get_session_factory()
+    )
+    async with session_factory() as db:
+        expired_count = await MemoryService.expire_stale_memories(db)
+    if expired_count > 0:
+        logger.info("arq_expired_stale_memories", count=expired_count)
     return {"expired_count": expired_count}
