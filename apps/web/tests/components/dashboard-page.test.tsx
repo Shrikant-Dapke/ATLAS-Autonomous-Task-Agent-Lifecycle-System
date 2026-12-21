@@ -309,13 +309,16 @@ describe("DashboardPage (Wave 6)", () => {
       offset: 0,
     });
 
-    // KPI counts & 24h summary
+    // KPI counts & System Intelligence 24h summary
     const summarySection = screen.getByLabelText("Dashboard summary");
     expect(summarySection).toHaveTextContent("4");
-    expect(summarySection).toHaveTextContent("13 in 24h");
-    expect(summarySection).toHaveTextContent("9 ok");
-    expect(summarySection).toHaveTextContent("2 denied");
-    expect(summarySection).toHaveTextContent("1 timed out");
+    expect(summarySection).toHaveTextContent("7");
+    expect(summarySection).toHaveTextContent("2");
+    const intelSection = screen.getByLabelText("System intelligence");
+    expect(intelSection).toHaveTextContent("2 active");
+    expect(intelSection).toHaveTextContent("9 ok");
+    expect(intelSection).toHaveTextContent("2 denied");
+    expect(intelSection).toHaveTextContent("1 timed out");
 
     // F19 overdue pending approval label
     expect(
@@ -339,8 +342,10 @@ describe("DashboardPage (Wave 6)", () => {
       "href",
       "/executions/exec-1",
     );
-    const newTaskLinks = screen.getAllByRole("link", { name: "New Task" });
-    expect(newTaskLinks[0]).toHaveAttribute("href", "/tasks/new");
+    expect(screen.getByRole("link", { name: "New Mission" })).toHaveAttribute(
+      "href",
+      "/tasks/new",
+    );
   });
 
   it("hides approvals, executions, and New Task when user only has tasks:read:own", async () => {
@@ -366,7 +371,7 @@ describe("DashboardPage (Wave 6)", () => {
     expect(api.listExecutions).not.toHaveBeenCalled();
     expect(screen.queryByLabelText("Pending approvals")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Recent executions")).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "New Task" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "New Mission" })).not.toBeInTheDocument();
     expect(screen.queryByText("Executions (24h)")).not.toBeInTheDocument();
   });
 
@@ -410,8 +415,9 @@ describe("DashboardPage (Wave 6)", () => {
     expect(screen.getByText("No pending approvals", { selector: "p" })).toBeInTheDocument();
     expect(screen.getByText("No recent executions")).toBeInTheDocument();
     expect(
-      screen.getByText("No executions recorded in the last 24 hours."),
+      screen.getByText(/No missions recorded yet/i),
     ).toBeInTheDocument();
+    expect(screen.getByLabelText("Mission readiness checklist")).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Create your first task" }),
     ).toHaveAttribute("href", "/tasks/new");

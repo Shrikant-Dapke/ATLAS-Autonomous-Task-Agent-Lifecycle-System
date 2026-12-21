@@ -15,9 +15,8 @@ import { useAuth } from "@/lib/auth-context";
 import {
   formatDateTime,
   formatDurationBetween,
-  isApprovalOverduePending,
-  truncateHash,
 } from "@/lib/format";
+import { buildMissionDag } from "@/lib/mission-dag";
 import { useTaskStream } from "@/lib/realtime/use-task-stream";
 import { getStatusMeta } from "@/lib/status-maps";
 import { useApiResource } from "@/lib/use-api-resource";
@@ -30,6 +29,10 @@ import {
   RiskBadge,
   StatusBadge,
 } from "@/components/ui";
+import { FailureRecoveryCard } from "./FailureRecoveryCard";
+import { InlineApprovalGate } from "./InlineApprovalGate";
+import { IntentBriefCard } from "./IntentBriefCard";
+import { MissionLifecycleStepper } from "./MissionLifecycleStepper";
 import { PlanPreview } from "./PlanPreview";
 import { TaskControls } from "./TaskControls";
 import { TaskTimeline } from "./TaskTimeline";
@@ -58,7 +61,13 @@ function mergeEventsSorted(
   return Array.from(bySeq.values()).sort((a, b) => a.sequence - b.sequence);
 }
 
-export function TaskDetailView({ taskId }: { taskId: string }) {
+export function TaskDetailView({
+  taskId,
+  initialStepKey = null,
+}: {
+  taskId: string;
+  initialStepKey?: string | null;
+}) {
   const { api, user, profile, authedRequest } = useAuth();
   const permissions = profile?.permissions;
 
@@ -67,13 +76,23 @@ export function TaskDetailView({ taskId }: { taskId: string }) {
   const canReadAgents = hasPermission(permissions, "agents:read");
   const canReadTools = hasPermission(permissions, "tools:read");
 
+  const canDecideInline =
+    typeof api?.approveAction === "function" &&
+    typeof api?.rejectAction === "function" &&
+    typeof api?.cancelApproval === "function";
+
   const [streamEvents, setStreamEvents] = useState<TaskEventItem[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
+  const [selectedStepKey, setSelectedStepKey] = useState<string | null>(
+    initialStepKey ?? null,
+  );
+  const [showTechnicalIds, setShowTechnicalIds] = useState(false);
 
   useEffect(() => {
     setStreamEvents([]);
     setSelectedPlanId(null);
-  }, [taskId]);
+    setSelectedStepKey(initialStepKey ?? null);
+  }, [taskId, initialStepKey]);
 
   const { data, error, isLoading, isRefreshing, lastUpdatedAt, refetch } =
     useApiResource<TaskDetailBundle>(
@@ -266,25 +285,39 @@ export function TaskDetailView({ taskId }: { taskId: string }) {
     return plans[plans.length - 1];
   }, [plans, selectedPlanId, task?.current_plan_id]);
 
+  const isHistoricalPlan = Boolean(
+    activePlan && task && activePlan.id !== task.current_plan_id,
+  );
+
   const stepsForSelectedPlan = useMemo(() => {
-    if (!activePlan || !data) return [];
-    if (activePlan.id === data.detail.task.current_plan_id) {
-      return data.detail.steps;
-    }
-    return [];
-  }, [activePlan, data]);
+    if (!activePlan || !data || isHistoricalPlan) return [];
+    return data.detail.steps;
+  }, [activePlan, data, isHistoricalPlan]);
+
+  // Live DAG model for accurate progress stepper & failure diagnosis (current plan only).
+  const currentDag = useMemo(() => {
+    if (!data || !task) return null;
+    const currentPlan =
+      plans.find((p) => p.id === task.current_plan_id) ??
+      plans[plans.length - 1] ??
+      null;
+    if (!currentPlan || data.detail.steps.length === 0) return null;
+    return buildMissionDag(data.detail.steps, currentPlan.graph_json, {
+      isHistorical: false,
+    });
+  }, [data, plans, task]);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Link
           href="/tasks"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-700 hover:bg-slate-800"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--atlas-text-secondary)] transition hover:border-[var(--atlas-border-strong)] hover:text-[var(--atlas-text-primary)]"
         >
-          &larr; Back to Tasks
+          &larr; Back to Missions
         </Link>
 
-        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
+        <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--atlas-text-secondary)]">
           {task && isOwner && !isPermanentlyTerminal && (
             <ConnectionIndicator
               state={connectionState}
@@ -298,19 +331,21 @@ export function TaskDetailView({ taskId }: { taskId: string }) {
               <button
                 type="button"
                 onClick={reconnect}
-                className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25"
+                className="rounded-lg border border-[var(--atlas-accent-primary)]/45 bg-[var(--atlas-accent-primary-soft)] px-2.5 py-1 text-xs font-medium text-[var(--atlas-accent-primary)] transition hover:brightness-110"
               >
                 Reconnect
               </button>
             )}
           {lastUpdatedAt && (
-            <span>Updated {formatDateTime(lastUpdatedAt)}</span>
+            <span className="font-mono text-[11px] tabular-nums text-[var(--atlas-text-muted)]">
+              Updated {formatDateTime(lastUpdatedAt)}
+            </span>
           )}
           <button
             type="button"
             disabled={isRefreshing}
             onClick={() => void refetch()}
-            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+            className="rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--atlas-text-primary)] transition hover:border-[var(--atlas-accent-primary)]/40 disabled:opacity-50"
           >
             {isRefreshing ? "Refreshing..." : "Refresh"}
           </button>
@@ -320,7 +355,7 @@ export function TaskDetailView({ taskId }: { taskId: string }) {
       {authError && (
         <div
           role="alert"
-          className="rounded-xl border border-rose-800/70 bg-rose-950/30 px-4 py-3 text-xs text-rose-100"
+          className="rounded-xl border border-[var(--atlas-status-danger)]/45 bg-[var(--atlas-status-danger-soft)] px-4 py-3 text-xs text-[var(--atlas-status-danger)]"
         >
           Live stream authentication failed: {authError}
         </div>
@@ -331,17 +366,17 @@ export function TaskDetailView({ taskId }: { taskId: string }) {
       {isUnavailable && (
         <div
           role="alert"
-          className="rounded-2xl border border-slate-800 bg-slate-900/70 p-8 space-y-3"
+          className="space-y-3 rounded-2xl border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-surface)] p-8"
         >
-          <h2 className="text-lg font-semibold text-white">
+          <h2 className="text-lg font-semibold text-[var(--atlas-text-primary)]">
             Task Not Available
           </h2>
-          <p className="text-sm text-slate-300">
+          <p className="text-sm text-[var(--atlas-text-secondary)]">
             This task could not be found or you do not have access to view it.
           </p>
           <Link
             href="/tasks"
-            className="inline-block text-sm font-medium text-cyan-400 hover:underline"
+            className="inline-block text-sm font-medium text-[var(--atlas-accent-primary)] hover:underline"
           >
             Return to Tasks
           </Link>
@@ -357,143 +392,153 @@ export function TaskDetailView({ taskId }: { taskId: string }) {
       )}
 
       {!isLoading && error === null && data && task && (
-        <div className="space-y-6">
+        <div className="space-y-5">
           {data.secondaryNotice && (
             <div
               role="status"
-              className="rounded-xl border border-amber-700/60 bg-amber-950/30 px-4 py-2.5 text-xs text-amber-200"
+              className="rounded-xl border border-[var(--atlas-status-warn)]/45 bg-[var(--atlas-status-warn-soft)] px-4 py-2.5 text-xs text-[var(--atlas-status-warn)]"
             >
               {data.secondaryNotice}
             </div>
           )}
 
-          {data.pendingApprovals.length > 0 && (
-            <section
-              aria-label="Pending Approvals Banner"
-              className="rounded-2xl border border-amber-600/60 bg-amber-950/25 p-5 space-y-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-amber-200">
-                  Pending Approvals Required ({data.pendingApprovals.length})
-                </h2>
-                <Link
-                  href="/approvals"
-                  className="text-xs font-medium text-amber-200 hover:underline"
-                >
-                  Open Approval Center
-                </Link>
-              </div>
-              <ul className="space-y-2">
-                {data.pendingApprovals.map((ap) => {
-                  const overdue = isApprovalOverduePending(
-                    ap.status,
-                    ap.expires_at,
-                  );
-                  return (
-                    <li
-                      key={ap.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-700/50 bg-slate-950/50 px-4 py-2.5 text-xs"
-                    >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <StatusBadge
-                          status={ap.status}
-                          domain="approval"
-                          labelOverride={
-                            overdue ? "Expired (awaiting sweep)" : undefined
-                          }
-                        />
-                        <RiskBadge riskClass={ap.risk_class} />
-                        <span className="font-mono text-slate-300">
-                          Execution {truncateHash(ap.execution_id, 8, 4)}
-                        </span>
-                      </div>
-                      <Link
-                        href={`/approvals/${encodeURIComponent(ap.id)}`}
-                        className="rounded-lg border border-amber-500/50 bg-amber-500/15 px-3 py-1 font-medium text-amber-100 hover:bg-amber-500/25"
-                      >
-                        Review &amp; Decide
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          )}
+          {/* 1. Mission Lifecycle Stepper */}
+          <MissionLifecycleStepper
+            status={task.status}
+            progress={currentDag?.progress ?? null}
+          />
 
-          {/* Task overview card */}
+          {/* 2. Inline Approval Gate (wraps authoritative DecisionPanel) */}
+          <InlineApprovalGate
+            approvals={data.pendingApprovals}
+            currentUserId={user?.id}
+            permissions={permissions}
+            canDecideInline={canDecideInline}
+            onApprove={(approvalId, payload) =>
+              authedRequest((token) =>
+                api.approveAction(token, approvalId, payload),
+              )
+            }
+            onReject={(approvalId, payload) =>
+              authedRequest((token) =>
+                api.rejectAction(token, approvalId, payload),
+              )
+            }
+            onCancel={(approvalId, payload) =>
+              authedRequest((token) =>
+                api.cancelApproval(token, approvalId, payload),
+              )
+            }
+            onRefresh={() => refetch()}
+          />
+
+          {/* 3. Failure Diagnosis & Recovery Guidance */}
+          <FailureRecoveryCard
+            task={task}
+            dag={currentDag}
+            activePlan={activePlan}
+            currentUserId={user?.id}
+            permissions={permissions}
+            onSelectStep={(key) => {
+              if (task.current_plan_id) setSelectedPlanId(task.current_plan_id);
+              setSelectedStepKey(key);
+            }}
+          />
+
+          {/* 4. Mission Overview Card */}
           <section
             aria-label="Task Overview"
-            className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 space-y-5"
+            className="space-y-4 rounded-2xl border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-surface)] p-5 sm:p-6"
           >
-            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800 pb-4">
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--atlas-border-subtle)] pb-4">
               <div className="space-y-2">
-                <h2 className="text-xl font-semibold text-white">
+                <h2 className="text-xl font-semibold tracking-tight text-[var(--atlas-text-primary)]">
                   {task.title}
                 </h2>
                 <div className="flex flex-wrap items-center gap-2">
                   <StatusBadge status={task.status} domain="task" />
-                  <span className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-300">
+                  <span className="rounded border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-elevated)] px-2 py-0.5 font-mono text-[11px] capitalize text-[var(--atlas-text-secondary)]">
                     {task.autonomy_level}
                   </span>
-                  <span className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-300">
+                  <span className="rounded border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-elevated)] px-2 py-0.5 font-mono text-[11px] text-[var(--atlas-text-secondary)]">
                     {task.data_classification}
                   </span>
-                  <span className="rounded border border-slate-800 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-400">
+                  <span className="rounded border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)] px-2 py-0.5 font-mono text-[11px] text-[var(--atlas-text-muted)]">
                     Priority {task.priority}
                   </span>
                 </div>
               </div>
-              <div className="space-y-1 text-xs text-slate-400 sm:text-right">
+
+              <div className="space-y-1 text-xs text-[var(--atlas-text-secondary)] sm:text-right">
                 <div>
-                  <span className="text-slate-500">Task ID:</span>{" "}
-                  <span className="font-mono text-slate-300 break-all">
-                    {task.id}
+                  <span className="text-[var(--atlas-text-muted)]">Created:</span>{" "}
+                  <span className="font-mono text-[11px] text-[var(--atlas-text-primary)]">
+                    {formatDateTime(task.created_at)}
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-500">Created:</span>{" "}
-                  <span className="text-slate-200">
-                    {formatDateTime(task.created_at)}
+                  <span className="text-[var(--atlas-text-muted)]">Duration:</span>{" "}
+                  <span className="font-mono text-[11px] tabular-nums text-[var(--atlas-text-primary)]">
+                    {formatDurationBetween(task.started_at, task.finished_at)}
                   </span>
                 </div>
               </div>
             </div>
 
             <div className="space-y-1">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+              <h3 className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--atlas-text-muted)]">
                 Objective
               </h3>
-              <p className="text-sm text-slate-200 whitespace-pre-wrap break-words">
+              <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--atlas-text-primary)]">
                 {task.objective}
               </p>
             </div>
 
-            <dl className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
-              <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3">
-                <dt className="text-slate-400">Owner ID</dt>
-                <dd className="mt-1 font-mono text-slate-200 break-all">
-                  {task.user_id}
-                </dd>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--atlas-border-subtle)] pt-3 text-xs">
+              <div className="flex flex-wrap items-center gap-4 text-[var(--atlas-text-secondary)]">
+                <span>
+                  <span className="text-[var(--atlas-text-muted)]">Started:</span>{" "}
+                  <span className="font-mono text-[11px]">
+                    {formatDateTime(task.started_at)}
+                  </span>
+                </span>
+                <span>
+                  <span className="text-[var(--atlas-text-muted)]">Finished:</span>{" "}
+                  <span className="font-mono text-[11px]">
+                    {formatDateTime(task.finished_at)}
+                  </span>
+                </span>
               </div>
-              <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3">
-                <dt className="text-slate-400">Started At</dt>
-                <dd className="mt-1 text-slate-200">
-                  {formatDateTime(task.started_at)}
-                </dd>
-              </div>
-              <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3">
-                <dt className="text-slate-400">Finished At</dt>
-                <dd className="mt-1 text-slate-200">
-                  {formatDateTime(task.finished_at)}
-                </dd>
-              </div>
-              <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3">
-                <dt className="text-slate-400">Duration</dt>
-                <dd className="mt-1 font-mono text-slate-200">
-                  {formatDurationBetween(task.started_at, task.finished_at)}
-                </dd>
-              </div>
-            </dl>
+              <button
+                type="button"
+                aria-expanded={showTechnicalIds}
+                onClick={() => setShowTechnicalIds((prev) => !prev)}
+                className="font-mono text-[11px] text-[var(--atlas-text-muted)] transition hover:text-[var(--atlas-text-primary)]"
+              >
+                {showTechnicalIds ? "Hide technical IDs" : "Technical IDs"}
+              </button>
+            </div>
+
+            {showTechnicalIds && (
+              <dl className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/60 p-3 text-xs sm:grid-cols-2">
+                <div>
+                  <dt className="font-mono text-[10px] uppercase tracking-wider text-[var(--atlas-text-muted)]">
+                    Task ID
+                  </dt>
+                  <dd className="mt-0.5 break-all font-mono text-[var(--atlas-text-primary)]">
+                    {task.id}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-mono text-[10px] uppercase tracking-wider text-[var(--atlas-text-muted)]">
+                    Owner ID
+                  </dt>
+                  <dd className="mt-0.5 break-all font-mono text-[var(--atlas-text-primary)]">
+                    {task.user_id}
+                  </dd>
+                </div>
+              </dl>
+            )}
 
             <div className="space-y-2">
               {task.result_json !== null && (
@@ -526,6 +571,10 @@ export function TaskDetailView({ taskId }: { taskId: string }) {
             </div>
           </section>
 
+          {/* 5. Structured Intelligence Brief (from task.intent_json) */}
+          <IntentBriefCard intent={task.intent_json} />
+
+          {/* 6. Lifecycle & Execution Authorization Controls */}
           <TaskControls
             task={task}
             currentUserId={user?.id}
@@ -551,60 +600,73 @@ export function TaskDetailView({ taskId }: { taskId: string }) {
             onRefresh={() => refetch()}
           />
 
+          {/* 7. Plan Revision Switcher & Interactive Mission DAG */}
           {plans.length > 0 && activePlan && (
             <div className="space-y-3">
               {plans.length > 1 && (
                 <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="text-slate-400">Plan revision:</span>
-                  {plans.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => setSelectedPlanId(p.id)}
-                      className={`rounded-full border px-3 py-1 font-mono text-[11px] ${
-                        activePlan.id === p.id
-                          ? "border-cyan-500/50 bg-cyan-500/15 text-cyan-200"
-                          : "border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700"
-                      }`}
-                    >
-                      v{p.revision} ({p.status})
-                    </button>
-                  ))}
+                  <span className="font-mono text-[11px] uppercase tracking-wider text-[var(--atlas-text-muted)]">
+                    Plan Revision:
+                  </span>
+                  {plans.map((p) => {
+                    const isCurrent = p.id === task.current_plan_id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedPlanId(p.id);
+                          setSelectedStepKey(null);
+                        }}
+                        className={`rounded-full border px-3 py-1 font-mono text-[11px] transition ${
+                          activePlan.id === p.id
+                            ? "border-[var(--atlas-accent-primary)]/50 bg-[var(--atlas-accent-primary-soft)] text-[var(--atlas-accent-primary)]"
+                            : "border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] text-[var(--atlas-text-secondary)] hover:border-[var(--atlas-border-strong)]"
+                        }`}
+                      >
+                        v{p.revision} ({isCurrent ? p.status : "archived"})
+                      </button>
+                    );
+                  })}
                 </div>
               )}
               <PlanPreview
                 plan={activePlan}
                 steps={stepsForSelectedPlan}
+                isHistorical={isHistoricalPlan}
+                selectedStepKey={selectedStepKey}
+                onSelectStep={setSelectedStepKey}
                 agentsByVersionId={agentsByVersionId}
                 toolsByName={toolsByName}
               />
             </div>
           )}
 
+          {/* 8. Execution History */}
           {canReadExecutions && (
             <section
               aria-label="Execution History"
-              className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 space-y-4"
+              className="space-y-4 rounded-2xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] p-5 sm:p-6"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-base font-semibold text-white">
+                <h2 className="text-base font-semibold text-[var(--atlas-text-primary)]">
                   Execution History
                 </h2>
                 <Link
                   href={`/executions?task_id=${encodeURIComponent(task.id)}`}
-                  className="text-xs font-medium text-cyan-300 hover:underline"
+                  className="text-xs font-medium text-[var(--atlas-accent-primary)] hover:underline"
                 >
                   Open in Execution Explorer
                 </Link>
               </div>
               {data.executions.length === 0 ? (
-                <p className="rounded-xl border border-slate-800 bg-slate-900/40 px-4 py-3 text-xs text-slate-400">
+                <p className="rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/50 px-4 py-3 text-xs text-[var(--atlas-text-muted)]">
                   No execution attempts recorded for this task yet.
                 </p>
               ) : (
-                <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950/50">
-                  <table className="min-w-full divide-y divide-slate-800 text-left text-xs">
-                    <thead className="bg-slate-900/80 text-[11px] uppercase tracking-wide text-slate-400">
+                <div className="overflow-x-auto rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/55">
+                  <table className="min-w-full divide-y divide-[var(--atlas-border-subtle)] text-left text-xs">
+                    <thead className="bg-[var(--atlas-bg-elevated)]/60 font-mono text-[10px] uppercase tracking-wider text-[var(--atlas-text-muted)]">
                       <tr>
                         <th scope="col" className="px-4 py-2.5 font-medium">
                           Tool
@@ -626,10 +688,13 @@ export function TaskDetailView({ taskId }: { taskId: string }) {
                         </th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/80">
+                    <tbody className="divide-y divide-[var(--atlas-border-subtle)]">
                       {data.executions.map((ex) => (
-                        <tr key={ex.id} className="hover:bg-slate-900/60">
-                          <td className="px-4 py-2.5 font-mono text-slate-100">
+                        <tr
+                          key={ex.id}
+                          className="transition hover:bg-[var(--atlas-bg-elevated)]/50"
+                        >
+                          <td className="px-4 py-2.5 font-mono text-[var(--atlas-text-primary)]">
                             {ex.tool_name} v{ex.tool_version} (#{ex.attempt})
                           </td>
                           <td className="px-4 py-2.5">
@@ -638,7 +703,7 @@ export function TaskDetailView({ taskId }: { taskId: string }) {
                           <td className="px-4 py-2.5">
                             <RiskBadge riskClass={ex.risk_class} />
                           </td>
-                          <td className="px-4 py-2.5 font-mono text-slate-300">
+                          <td className="px-4 py-2.5 font-mono tabular-nums text-[var(--atlas-text-secondary)]">
                             {formatDurationBetween(
                               ex.started_at,
                               ex.finished_at,
@@ -647,7 +712,7 @@ export function TaskDetailView({ taskId }: { taskId: string }) {
                           <td className="px-4 py-2.5 text-right">
                             <Link
                               href={`/executions/${encodeURIComponent(ex.id)}`}
-                              className="text-cyan-300 hover:underline font-medium"
+                              className="font-medium text-[var(--atlas-accent-primary)] hover:underline"
                             >
                               Inspect
                             </Link>
@@ -661,11 +726,12 @@ export function TaskDetailView({ taskId }: { taskId: string }) {
             </section>
           )}
 
+          {/* 9. Narrative Event Timeline */}
           <section
             aria-label="Event Timeline"
-            className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 space-y-4"
+            className="space-y-4 rounded-2xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] p-5 sm:p-6"
           >
-            <h2 className="text-base font-semibold text-white">
+            <h2 className="text-base font-semibold text-[var(--atlas-text-primary)]">
               Event Timeline
             </h2>
             <TaskTimeline events={mergedEvents} />

@@ -21,6 +21,47 @@ const MAX_ALLOWED_AGENTS = 20;
 const PLAN_POLL_INTERVAL_MS = 3000;
 const PLAN_POLL_MAX_ATTEMPTS = 20;
 
+const AUTONOMY_META: Record<
+  AutonomyLevel,
+  { label: string; summary: string; caution?: string }
+> = {
+  supervised: {
+    label: "Supervised",
+    summary: "Pauses for approval before consequential actions and high-risk steps.",
+  },
+  assisted: {
+    label: "Assisted",
+    summary: "Runs low-risk steps after plan review; prompts on sensitive actions.",
+  },
+  autonomous: {
+    label: "Autonomous",
+    summary: "Executes approved plan steps with minimal interruption.",
+    caution: "Backend safety policies, RBAC, and mandatory high-risk approvals stay enforced.",
+  },
+};
+
+const CLASSIFICATION_META: Record<DataClassification, string> = {
+  public: "Suitable for open web research and non-sensitive information.",
+  internal: "Standard workspace data; protected by access controls and encryption.",
+  confidential: "Sensitive business data; triggers stricter approval and redaction policies.",
+  local_private: "Strictly confined to your paired local desktop device — never sent to cloud sandboxes.",
+};
+
+const MISSION_TEMPLATES = [
+  {
+    label: "Analyze & summarize",
+    objective: "Analyze the provided dataset, highlight anomalies, and produce an executive summary.",
+  },
+  {
+    label: "Repo security audit",
+    objective: "Inspect repository configuration and code paths for security or reliability issues.",
+  },
+  {
+    label: "Market brief",
+    objective: "Research key competitors and draft a structured comparison of positioning and strengths.",
+  },
+] as const;
+
 function createIdempotencyKey(): string {
   if (
     typeof crypto !== "undefined" &&
@@ -33,8 +74,14 @@ function createIdempotencyKey(): string {
 
 export function TaskBuilderForm({
   planPollIntervalMs = PLAN_POLL_INTERVAL_MS,
+  initialObjective,
+  initialAutonomy,
+  initialAgentId,
 }: {
   planPollIntervalMs?: number;
+  initialObjective?: string;
+  initialAutonomy?: AutonomyLevel;
+  initialAgentId?: string;
 } = {}) {
   const router = useRouter();
   const { api, accessToken, profile, authedRequest } = useAuth();
@@ -64,11 +111,12 @@ export function TaskBuilderForm({
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
 
   // Form state
-  const [objective, setObjective] = useState("");
+  const [objective, setObjective] = useState(initialObjective ?? "");
   const [title, setTitle] = useState("");
   const [priority, setPriority] = useState(0);
-  const [autonomyLevel, setAutonomyLevel] =
-    useState<AutonomyLevel>("assisted");
+  const [autonomyLevel, setAutonomyLevel] = useState<AutonomyLevel>(
+    initialAutonomy ?? "assisted",
+  );
   const [dataClassification, setDataClassification] =
     useState<DataClassification>("internal");
   const [localOnly, setLocalOnly] = useState(false);
@@ -76,7 +124,10 @@ export function TaskBuilderForm({
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState("");
   const [maxRetries, setMaxRetries] = useState<string>("");
   const [maxReplans, setMaxReplans] = useState<string>("");
-  const [allowedAgentIds, setAllowedAgentIds] = useState<string[]>([]);
+  const [allowedAgentIds, setAllowedAgentIds] = useState<string[]>(
+    initialAgentId ? [initialAgentId] : [],
+  );
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   // Idempotency & lifecycle state
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() =>
@@ -85,6 +136,7 @@ export function TaskBuilderForm({
   const submittedWithKeyRef = useRef<string | null>(null);
   const submittingRef = useRef(false);
   const mountedRef = useRef(true);
+  const prefsLoadedRef = useRef(false);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [phase, setPhase] = useState<
@@ -111,6 +163,43 @@ export function TaskBuilderForm({
       }
     };
   }, []);
+
+  // Hydrate default autonomy & execution preference from UserPreferences (non-blocking).
+  useEffect(() => {
+    if (
+      !accessToken ||
+      prefsLoadedRef.current ||
+      typeof api?.getPreferences !== "function"
+    ) {
+      return;
+    }
+    prefsLoadedRef.current = true;
+    let active = true;
+
+    authedRequest((token) => api.getPreferences(token))
+      .then((prefs) => {
+        if (!active || !prefs) return;
+        if (
+          !initialAutonomy &&
+          (prefs.default_autonomy_level === "supervised" ||
+            prefs.default_autonomy_level === "assisted" ||
+            prefs.default_autonomy_level === "autonomous")
+        ) {
+          setAutonomyLevel(prefs.default_autonomy_level);
+        }
+        if (prefs.default_execution_location === "local") {
+          setLocalOnly(true);
+          setAdvancedOpen(true);
+        }
+      })
+      .catch(() => {
+        // Non-fatal: keep defaults.
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [accessToken, api, authedRequest, initialAutonomy]);
 
   useEffect(() => {
     if (!accessToken) return;
@@ -239,6 +328,7 @@ export function TaskBuilderForm({
     setDataClassification(next);
     if (next === "local_private") {
       setLocalOnly(true);
+      setAdvancedOpen(true);
     }
   };
 
@@ -347,12 +437,16 @@ export function TaskBuilderForm({
         const persisted = await authedRequest((token) =>
           api.getTaskDetail(token, taskId),
         );
-        if (mountedRef.current) setPlanDetail(persisted);
+        if (mountedRef.current) {
+          setPlanDetail(persisted);
+          setPhase("preview");
+          return;
+        }
       } catch {
         // Ignore secondary fetch error.
       }
       if (mountedRef.current) {
-        setPhase(planDetail ? "preview" : "configure");
+        setPhase("configure");
       }
     }
   };
@@ -521,45 +615,129 @@ export function TaskBuilderForm({
       ? planDetail.plans[planDetail.plans.length - 1]
       : null;
 
+  const activeStage =
+    phase === "executing"
+      ? 3
+      : phase === "preview" && latestPlan
+        ? 2
+        : 1;
+
+  const showPlanPreview =
+    planDetail &&
+    latestPlan &&
+    (phase === "preview" || phase === "executing");
+
   return (
     <div className="space-y-6">
+      {/* 3-Stage Mission Flow Stepper */}
+      <ol
+        aria-label="Mission setup stages"
+        className="grid grid-cols-1 gap-2 rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] p-2.5 sm:grid-cols-3"
+      >
+        {[
+          { step: 1, title: "Define Objective", detail: "Goal, autonomy & scope" },
+          { step: 2, title: "Review Mission DAG", detail: "Verify dependencies & tools" },
+          { step: 3, title: "Authorize Execution", detail: "Explicit launch confirmation" },
+        ].map((item) => {
+          const isCurrent = activeStage === item.step;
+          const isComplete = activeStage > item.step;
+          return (
+            <li
+              key={item.step}
+              className={`flex items-center gap-3 rounded-lg px-3 py-2 text-xs transition ${
+                isCurrent
+                  ? "border border-[var(--atlas-accent-primary)]/40 bg-[var(--atlas-accent-primary-soft)]"
+                  : isComplete
+                    ? "bg-[var(--atlas-status-ok-soft)]/50"
+                    : "opacity-75"
+              }`}
+            >
+              <span
+                className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-semibold ${
+                  isComplete
+                    ? "bg-[var(--atlas-status-ok)] text-slate-950"
+                    : isCurrent
+                      ? "bg-[var(--atlas-accent-primary)] text-slate-950"
+                      : "border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] text-[var(--atlas-text-muted)]"
+                }`}
+              >
+                {item.step}
+              </span>
+              <div className="min-w-0">
+                <p className="truncate font-semibold text-[var(--atlas-text-primary)]">
+                  {item.title}
+                </p>
+                <p className="truncate text-[11px] text-[var(--atlas-text-secondary)]">
+                  {item.detail}
+                </p>
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+
       <form
         onSubmit={(e) => void handleSubmit(e)}
         aria-label="Create and plan task"
-        className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 space-y-5"
+        className="relative overflow-hidden rounded-2xl border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-surface)] p-5 shadow-[var(--atlas-shadow-elevated)] space-y-6 sm:p-6"
       >
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <label
-              htmlFor={objectiveId}
-              className="block text-xs font-medium text-slate-200"
-            >
-              Task Objective <span className="text-rose-400">*</span>
-            </label>
-            <span className="font-mono text-[11px] text-slate-400">
-              {objective.trim().length}/4000
-            </span>
-          </div>
-          <textarea
-            id={objectiveId}
-            rows={4}
-            maxLength={4000}
-            disabled={isBusy}
-            value={objective}
-            onChange={(e) => {
-              markFieldEdited();
-              setObjective(e.target.value);
-            }}
-            placeholder="Describe the goal you want ATLAS to plan and execute..."
-            className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none disabled:opacity-50"
-          />
-        </div>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-[var(--atlas-accent-primary)]/75 to-transparent"
+        />
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
-          <div className="space-y-1 md:col-span-2">
+        {/* Section 1: Mission Objective */}
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor={objectiveId}
+                className="block text-sm font-semibold text-[var(--atlas-text-primary)]"
+              >
+                Task Objective <span className="text-[var(--atlas-status-danger)]">*</span>
+              </label>
+              <span className="font-mono text-[11px] tabular-nums text-[var(--atlas-text-muted)]">
+                {objective.trim().length}/4000
+              </span>
+            </div>
+            <textarea
+              id={objectiveId}
+              rows={4}
+              maxLength={4000}
+              disabled={isBusy}
+              value={objective}
+              onChange={(e) => {
+                markFieldEdited();
+                setObjective(e.target.value);
+              }}
+              placeholder="Describe the goal you want ATLAS to plan and execute..."
+              className="w-full rounded-xl border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3.5 py-3 text-sm leading-relaxed text-[var(--atlas-text-primary)] placeholder:text-[var(--atlas-text-muted)] focus:border-[var(--atlas-accent-primary)] focus:outline-none disabled:opacity-50"
+            />
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--atlas-text-muted)]">
+                Templates:
+              </span>
+              {MISSION_TEMPLATES.map((tpl) => (
+                <button
+                  key={tpl.label}
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => {
+                    markFieldEdited();
+                    setObjective(tpl.objective);
+                  }}
+                  className="rounded-full border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-elevated)]/70 px-2.5 py-1 text-[11px] text-[var(--atlas-text-secondary)] transition hover:border-[var(--atlas-accent-primary)]/40 hover:text-[var(--atlas-text-primary)] disabled:opacity-50"
+                >
+                  {tpl.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1">
             <label
               htmlFor={titleId}
-              className="block text-xs font-medium text-slate-300"
+              className="block text-xs font-medium text-[var(--atlas-text-secondary)]"
             >
               Title (optional)
             </label>
@@ -574,36 +752,17 @@ export function TaskBuilderForm({
                 setTitle(e.target.value);
               }}
               placeholder="Auto-derived from objective if blank"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none disabled:opacity-50"
+              className="w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 text-xs text-[var(--atlas-text-primary)] placeholder:text-[var(--atlas-text-muted)] focus:border-[var(--atlas-accent-primary)] focus:outline-none disabled:opacity-50"
             />
           </div>
+        </div>
 
-          <div className="space-y-1">
-            <label
-              htmlFor={priorityId}
-              className="block text-xs font-medium text-slate-300"
-            >
-              Priority (0-100)
-            </label>
-            <input
-              id={priorityId}
-              type="number"
-              min={0}
-              max={100}
-              disabled={isBusy}
-              value={priority}
-              onChange={(e) => {
-                markFieldEdited();
-                setPriority(Number(e.target.value));
-              }}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none disabled:opacity-50"
-            />
-          </div>
-
-          <div className="space-y-1">
+        {/* Section 2: Autonomy & Data Governance */}
+        <div className="grid grid-cols-1 gap-4 rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-elevated)]/35 p-4 md:grid-cols-2">
+          <div className="space-y-2">
             <label
               htmlFor={autonomyId}
-              className="block text-xs font-medium text-slate-300"
+              className="block text-xs font-semibold uppercase tracking-wider text-[var(--atlas-text-secondary)]"
             >
               Autonomy Level
             </label>
@@ -615,20 +774,26 @@ export function TaskBuilderForm({
                 markFieldEdited();
                 setAutonomyLevel(e.target.value as AutonomyLevel);
               }}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none disabled:opacity-50"
+              className="w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 text-xs text-[var(--atlas-text-primary)] focus:border-[var(--atlas-accent-primary)] focus:outline-none disabled:opacity-50"
             >
               <option value="supervised">Supervised</option>
               <option value="assisted">Assisted</option>
               <option value="autonomous">Autonomous</option>
             </select>
+            <p className="text-[11px] leading-relaxed text-[var(--atlas-text-secondary)]">
+              {AUTONOMY_META[autonomyLevel].summary}
+            </p>
+            {AUTONOMY_META[autonomyLevel].caution && (
+              <p className="inline-flex rounded border border-[var(--atlas-status-warn)]/35 bg-[var(--atlas-status-warn-soft)] px-2 py-1 text-[11px] text-[var(--atlas-status-warn)]">
+                {AUTONOMY_META[autonomyLevel].caution}
+              </p>
+            )}
           </div>
-        </div>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
-          <div className="space-y-1">
+          <div className="space-y-2">
             <label
               htmlFor={classificationId}
-              className="block text-xs font-medium text-slate-300"
+              className="block text-xs font-semibold uppercase tracking-wider text-[var(--atlas-text-secondary)]"
             >
               Data Classification
             </label>
@@ -639,65 +804,19 @@ export function TaskBuilderForm({
               onChange={(e) =>
                 handleClassificationChange(e.target.value as DataClassification)
               }
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none disabled:opacity-50"
+              className="w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 text-xs text-[var(--atlas-text-primary)] focus:border-[var(--atlas-accent-primary)] focus:outline-none disabled:opacity-50"
             >
               <option value="public">Public</option>
               <option value="internal">Internal</option>
               <option value="confidential">Confidential</option>
               <option value="local_private">Local Private</option>
             </select>
-          </div>
-
-          <div className="space-y-1">
-            <label
-              htmlFor={maxRetriesId}
-              className="block text-xs font-medium text-slate-300"
-            >
-              Max Retries (0-10)
-            </label>
-            <input
-              id={maxRetriesId}
-              type="number"
-              min={0}
-              max={10}
-              disabled={isBusy}
-              value={maxRetries}
-              onChange={(e) => {
-                markFieldEdited();
-                setMaxRetries(e.target.value);
-              }}
-              placeholder="Default"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none disabled:opacity-50"
-            />
-          </div>
-
-          <div className="space-y-1">
-            <label
-              htmlFor={maxReplansId}
-              className="block text-xs font-medium text-slate-300"
-            >
-              Max Replans (0-5)
-            </label>
-            <input
-              id={maxReplansId}
-              type="number"
-              min={0}
-              max={5}
-              disabled={isBusy}
-              value={maxReplans}
-              onChange={(e) => {
-                markFieldEdited();
-                setMaxReplans(e.target.value);
-              }}
-              placeholder="Default"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none disabled:opacity-50"
-            />
-          </div>
-
-          <div className="flex items-end pb-1">
+            <p className="text-[11px] leading-relaxed text-[var(--atlas-text-secondary)]">
+              {CLASSIFICATION_META[dataClassification]}
+            </p>
             <label
               htmlFor={localOnlyId}
-              className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer"
+              className="inline-flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-[var(--atlas-text-primary)]"
             >
               <input
                 id={localOnlyId}
@@ -707,13 +826,14 @@ export function TaskBuilderForm({
                 onChange={(e) => {
                   markFieldEdited();
                   setLocalOnly(e.target.checked);
+                  if (e.target.checked) setAdvancedOpen(true);
                 }}
-                className="h-4 w-4 rounded border-slate-600 bg-slate-950 text-cyan-500 focus:ring-cyan-500 disabled:opacity-60"
+                className="h-4 w-4 rounded border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] text-[var(--atlas-accent-primary)] focus:ring-[var(--atlas-accent-primary)] disabled:opacity-60"
               />
               <span>
                 Local only
                 {dataClassification === "local_private" && (
-                  <span className="ml-1 text-[11px] text-amber-300">
+                  <span className="ml-1 text-[11px] text-[var(--atlas-status-warn)]">
                     (locked)
                   </span>
                 )}
@@ -722,65 +842,16 @@ export function TaskBuilderForm({
           </div>
         </div>
 
-        {(devices.length > 0 || workspaces.length > 0) && (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div className="space-y-1">
-              <label
-                htmlFor={deviceIdInput}
-                className="block text-xs font-medium text-slate-300"
-              >
-                Desktop Device (optional)
-              </label>
-              <select
-                id={deviceIdInput}
-                disabled={isBusy}
-                value={selectedDeviceId}
-                onChange={(e) => handleDeviceChange(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none disabled:opacity-50"
-              >
-                <option value="">No device binding</option>
-                {devices.map((dev) => (
-                  <option key={dev.id} value={dev.id}>
-                    {dev.name} ({dev.platform} - {dev.status})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-1">
-              <label
-                htmlFor={workspaceIdInput}
-                className="block text-xs font-medium text-slate-300"
-              >
-                Workspace (optional)
-              </label>
-              <select
-                id={workspaceIdInput}
-                disabled={isBusy}
-                value={selectedWorkspaceId}
-                onChange={(e) => handleWorkspaceChange(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none disabled:opacity-50"
-              >
-                <option value="">No workspace binding</option>
-                {filteredWorkspaces.map((ws) => (
-                  <option key={ws.id} value={ws.id}>
-                    {ws.label} ({ws.access_mode})
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-        )}
-
+        {/* Section 3: Agent Scope */}
         {agents.length > 0 && (
-          <fieldset className="space-y-2">
-            <legend className="text-xs font-medium text-slate-300">
+          <fieldset className="space-y-2.5">
+            <legend className="text-xs font-semibold uppercase tracking-wider text-[var(--atlas-text-secondary)]">
               Allowed Agents (optional allow-list, max {MAX_ALLOWED_AGENTS})
             </legend>
-            <p className="text-[11px] text-slate-400">
-              Leave all unchecked to allow the planner to choose from all
-              accessible active agents.
+            <p className="text-[11px] text-[var(--atlas-text-muted)]">
+              Leave all unchecked to let the planner select from all accessible active agents.
             </p>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
               {agents.map((agent) => {
                 const checked = allowedAgentIds.includes(agent.id);
                 const disabled =
@@ -789,30 +860,29 @@ export function TaskBuilderForm({
                 return (
                   <label
                     key={agent.id}
-                    className={`flex items-start gap-2.5 rounded-xl border p-3 text-xs cursor-pointer transition-colors ${
+                    className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition ${
                       checked
-                        ? "border-cyan-500/50 bg-cyan-500/10 text-cyan-100"
-                        : "border-slate-800 bg-slate-950/60 text-slate-300 hover:border-slate-700"
-                    } ${disabled ? "opacity-60 cursor-not-allowed" : ""}`}
+                        ? "border-[var(--atlas-accent-primary)]/50 bg-[var(--atlas-accent-primary-soft)] text-[var(--atlas-text-primary)]"
+                        : "border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/70 text-[var(--atlas-text-secondary)] hover:border-[var(--atlas-border-strong)]"
+                    } ${disabled ? "cursor-not-allowed opacity-60" : ""}`}
                   >
                     <input
                       type="checkbox"
                       checked={checked}
                       disabled={disabled}
                       onChange={() => handleToggleAgent(agent.id)}
-                      className="mt-0.5 h-3.5 w-3.5 rounded border-slate-600 bg-slate-950 text-cyan-500"
+                      className="mt-0.5 h-3.5 w-3.5 rounded border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] text-[var(--atlas-accent-primary)]"
                     />
                     <div className="min-w-0 space-y-0.5">
-                      <p className="font-medium text-slate-100 truncate">
+                      <p className="truncate font-medium text-[var(--atlas-text-primary)]">
                         {agent.name}
                       </p>
-                      <p className="font-mono text-[10px] text-slate-400 truncate">
+                      <p className="truncate font-mono text-[10px] text-[var(--atlas-text-muted)]">
                         {agent.slug}
                       </p>
                       {agent.latest_version && (
-                        <p className="text-[10px] text-slate-400 truncate">
-                          Tools:{" "}
-                          {agent.latest_version.allowed_tools.join(", ")}
+                        <p className="truncate text-[10px] text-[var(--atlas-text-secondary)]">
+                          Tools: {agent.latest_version.allowed_tools.join(", ")}
                         </p>
                       )}
                     </div>
@@ -823,10 +893,157 @@ export function TaskBuilderForm({
           </fieldset>
         )}
 
+        {/* Section 4: Progressive Disclosure — Advanced Execution Configuration */}
+        <div className="rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/45">
+          <button
+            type="button"
+            aria-expanded={advancedOpen}
+            onClick={() => setAdvancedOpen((prev) => !prev)}
+            className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs font-medium text-[var(--atlas-text-secondary)] transition hover:text-[var(--atlas-text-primary)]"
+          >
+            <span>
+              Advanced Configuration{" "}
+              <span className="font-normal text-[var(--atlas-text-muted)]">
+                (priority, retry/replan budgets, local device &amp; workspace)
+              </span>
+            </span>
+            <span className="font-mono text-[11px] text-[var(--atlas-text-muted)]">
+              {advancedOpen ? "Hide" : "Show"}
+            </span>
+          </button>
+
+          {advancedOpen && (
+            <div className="space-y-4 border-t border-[var(--atlas-border-subtle)] px-4 py-4">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <div className="space-y-1">
+                  <label
+                    htmlFor={priorityId}
+                    className="block text-xs font-medium text-[var(--atlas-text-secondary)]"
+                  >
+                    Priority (0-100)
+                  </label>
+                  <input
+                    id={priorityId}
+                    type="number"
+                    min={0}
+                    max={100}
+                    disabled={isBusy}
+                    value={priority}
+                    onChange={(e) => {
+                      markFieldEdited();
+                      setPriority(Number(e.target.value));
+                    }}
+                    className="w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 font-mono text-xs text-[var(--atlas-text-primary)] focus:border-[var(--atlas-accent-primary)] focus:outline-none disabled:opacity-50"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor={maxRetriesId}
+                    className="block text-xs font-medium text-[var(--atlas-text-secondary)]"
+                  >
+                    Max Retries (0-10)
+                  </label>
+                  <input
+                    id={maxRetriesId}
+                    type="number"
+                    min={0}
+                    max={10}
+                    disabled={isBusy}
+                    value={maxRetries}
+                    onChange={(e) => {
+                      markFieldEdited();
+                      setMaxRetries(e.target.value);
+                    }}
+                    placeholder="Default"
+                    className="w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 font-mono text-xs text-[var(--atlas-text-primary)] placeholder:text-[var(--atlas-text-muted)] focus:border-[var(--atlas-accent-primary)] focus:outline-none disabled:opacity-50"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor={maxReplansId}
+                    className="block text-xs font-medium text-[var(--atlas-text-secondary)]"
+                  >
+                    Max Replans (0-5)
+                  </label>
+                  <input
+                    id={maxReplansId}
+                    type="number"
+                    min={0}
+                    max={5}
+                    disabled={isBusy}
+                    value={maxReplans}
+                    onChange={(e) => {
+                      markFieldEdited();
+                      setMaxReplans(e.target.value);
+                    }}
+                    placeholder="Default"
+                    className="w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 font-mono text-xs text-[var(--atlas-text-primary)] placeholder:text-[var(--atlas-text-muted)] focus:border-[var(--atlas-accent-primary)] focus:outline-none disabled:opacity-50"
+                  />
+                </div>
+              </div>
+
+              {(devices.length > 0 || workspaces.length > 0) && (
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor={deviceIdInput}
+                      className="block text-xs font-medium text-[var(--atlas-text-secondary)]"
+                    >
+                      Desktop Device (optional)
+                    </label>
+                    <select
+                      id={deviceIdInput}
+                      disabled={isBusy}
+                      value={selectedDeviceId}
+                      onChange={(e) => handleDeviceChange(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 text-xs text-[var(--atlas-text-primary)] focus:border-[var(--atlas-accent-primary)] focus:outline-none disabled:opacity-50"
+                    >
+                      <option value="">No device binding</option>
+                      {devices.map((dev) => (
+                        <option key={dev.id} value={dev.id}>
+                          {dev.name} ({dev.platform} - {dev.status})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor={workspaceIdInput}
+                      className="block text-xs font-medium text-[var(--atlas-text-secondary)]"
+                    >
+                      Workspace (optional)
+                    </label>
+                    <select
+                      id={workspaceIdInput}
+                      disabled={isBusy}
+                      value={selectedWorkspaceId}
+                      onChange={(e) => handleWorkspaceChange(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 text-xs text-[var(--atlas-text-primary)] focus:border-[var(--atlas-accent-primary)] focus:outline-none disabled:opacity-50"
+                    >
+                      <option value="">No workspace binding</option>
+                      {filteredWorkspaces.map((ws) => (
+                        <option key={ws.id} value={ws.id}>
+                          {ws.label} ({ws.access_mode})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              <p className="font-mono text-[10px] text-[var(--atlas-text-muted)]">
+                Idempotency Key: {idempotencyKey}
+              </p>
+            </div>
+          )}
+        </div>
+
         {validationError && (
           <div
             role="alert"
-            className="rounded-lg border border-amber-700/70 bg-amber-950/30 px-4 py-2.5 text-xs text-amber-100"
+            className="rounded-lg border border-[var(--atlas-status-warn)]/45 bg-[var(--atlas-status-warn-soft)] px-4 py-2.5 text-xs text-[var(--atlas-status-warn)]"
           >
             {validationError}
           </div>
@@ -835,12 +1052,12 @@ export function TaskBuilderForm({
         {submitError && (
           <div
             role="alert"
-            className="rounded-xl border border-rose-800/70 bg-rose-950/30 p-4 text-xs text-rose-100 space-y-1"
+            className="space-y-1 rounded-xl border border-[var(--atlas-status-danger)]/45 bg-[var(--atlas-status-danger-soft)] p-4 text-xs text-[var(--atlas-status-danger)]"
           >
-            <p className="font-semibold text-rose-200">{submitError.title}</p>
+            <p className="font-semibold">{submitError.title}</p>
             <p>{submitError.message}</p>
             {(submitError.code || submitError.requestId) && (
-              <p className="font-mono text-[11px] text-rose-300">
+              <p className="font-mono text-[11px] opacity-90">
                 {submitError.code ? `Code: ${submitError.code}` : ""}
                 {submitError.code && submitError.requestId ? " | " : ""}
                 {submitError.requestId
@@ -855,21 +1072,21 @@ export function TaskBuilderForm({
           <div
             role="status"
             aria-live="polite"
-            className="rounded-xl border border-cyan-700/60 bg-cyan-950/30 p-4 text-xs text-cyan-100"
+            className="rounded-xl border border-[var(--atlas-accent-primary)]/40 bg-[var(--atlas-accent-primary-soft)] p-4 text-xs text-[var(--atlas-accent-primary)]"
           >
             {statusNotice}
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-4">
-          <span className="font-mono text-[10px] text-slate-500">
-            Idempotency Key: {idempotencyKey.slice(0, 12)}...
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--atlas-border-subtle)] pt-4">
+          <span className="text-[11px] text-[var(--atlas-text-muted)]">
+            ATLAS validates your DAG plan before anything executes.
           </span>
           <div className="flex flex-wrap items-center gap-2.5">
             {createdTaskId && (
               <Link
                 href={`/tasks/${encodeURIComponent(createdTaskId)}`}
-                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                className="rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-elevated)] px-3 py-2 text-xs font-medium text-[var(--atlas-text-primary)] transition hover:border-[var(--atlas-accent-primary)]/40"
               >
                 Open Task Detail
               </Link>
@@ -877,7 +1094,7 @@ export function TaskBuilderForm({
             <button
               type="submit"
               disabled={isBusy}
-              className="rounded-lg border border-cyan-500/60 bg-cyan-500/20 px-4 py-2 text-xs font-semibold text-cyan-100 hover:bg-cyan-500/30 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg bg-[var(--atlas-accent-primary)] px-4 py-2 text-xs font-semibold text-slate-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-55 atlas-on-accent"
             >
               {phase === "creating"
                 ? "Creating Task..."
@@ -889,7 +1106,7 @@ export function TaskBuilderForm({
         </div>
       </form>
 
-      {planDetail && latestPlan && (
+      {showPlanPreview && (
         <div className="space-y-4">
           <PlanPreview
             plan={latestPlan}
@@ -897,37 +1114,42 @@ export function TaskBuilderForm({
             agentsByVersionId={agentsByVersionId}
             toolsByName={toolsByName}
           />
-          <div className="flex flex-wrap items-center justify-end gap-2.5">
-            <Link
-              href={`/tasks/${encodeURIComponent(planDetail.task.id)}`}
-              className="rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800"
-            >
-              Open Task Detail
-            </Link>
-            {planDetail.task.replan_count < planDetail.task.max_replans &&
-              (planDetail.task.status === "ready" ||
-                planDetail.task.status === "failed") && (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => void runPlan(planDetail.task.id, true)}
-                  className="rounded-lg border border-amber-500/50 bg-amber-600/20 px-4 py-2 text-xs font-medium text-amber-200 hover:bg-amber-600/30 disabled:opacity-50"
-                >
-                  Replan
-                </button>
-              )}
-            {canExecute &&
-              planDetail.task.status === "ready" &&
-              Boolean(planDetail.task.current_plan_id) && (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => void handleExecute()}
-                  className="rounded-lg border border-emerald-500/60 bg-emerald-600/90 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-500 disabled:opacity-50"
-                >
-                  {phase === "executing" ? "Starting..." : "Execute Task"}
-                </button>
-              )}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] px-4 py-3">
+            <p className="text-xs text-[var(--atlas-text-secondary)]">
+              Review the validated DAG above before authorizing execution.
+            </p>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Link
+                href={`/tasks/${encodeURIComponent(planDetail.task.id)}`}
+                className="rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-elevated)] px-4 py-2 text-xs font-medium text-[var(--atlas-text-primary)] transition hover:border-[var(--atlas-accent-primary)]/40"
+              >
+                Open Task Detail
+              </Link>
+              {planDetail.task.replan_count < planDetail.task.max_replans &&
+                (planDetail.task.status === "ready" ||
+                  planDetail.task.status === "failed") && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void runPlan(planDetail.task.id, true)}
+                    className="rounded-lg border border-[var(--atlas-status-warn)]/45 bg-[var(--atlas-status-warn-soft)] px-4 py-2 text-xs font-medium text-[var(--atlas-status-warn)] transition hover:brightness-110 disabled:opacity-50"
+                  >
+                    Replan
+                  </button>
+                )}
+              {canExecute &&
+                planDetail.task.status === "ready" &&
+                Boolean(planDetail.task.current_plan_id) && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleExecute()}
+                    className="rounded-lg bg-[var(--atlas-status-ok)] px-4 py-2 text-xs font-semibold text-slate-950 transition hover:brightness-110 disabled:opacity-50"
+                  >
+                    {phase === "executing" ? "Starting..." : "Execute Task"}
+                  </button>
+                )}
+            </div>
           </div>
         </div>
       )}

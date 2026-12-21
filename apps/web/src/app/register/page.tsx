@@ -1,15 +1,23 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { FormEvent, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { FormEvent, Suspense, useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { PasswordStrengthIndicator } from "@/components/PasswordStrengthIndicator";
 import { useAuth } from "@/lib/auth-context";
+import {
+  buildAuthRouteWithNext,
+  DEFAULT_POST_AUTH_PATH,
+  resolvePostAuthPath,
+} from "@/lib/post-auth-redirect";
 import { validateEmailAddress, validatePasswordPolicy } from "@/lib/validation";
 
-export default function RegisterPage() {
+function RegisterInner() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const rawNext = searchParams.get("next");
+  const nextPath = resolvePostAuthPath(rawNext, DEFAULT_POST_AUTH_PATH);
   const { user, isBootstrapping, register, startGoogleOAuth } = useAuth();
 
   const [fullName, setFullName] = useState("");
@@ -21,9 +29,9 @@ export default function RegisterPage() {
 
   useEffect(() => {
     if (!isBootstrapping && user) {
-      router.replace("/profile");
+      router.replace(nextPath);
     }
-  }, [isBootstrapping, router, user]);
+  }, [isBootstrapping, nextPath, router, user]);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -53,7 +61,7 @@ export default function RegisterPage() {
       });
       setPassword("");
       setConfirmPassword("");
-      router.replace("/profile");
+      router.replace(nextPath);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Registration failed.");
     } finally {
@@ -64,9 +72,11 @@ export default function RegisterPage() {
   const handleGoogle = async () => {
     setError(null);
     try {
-      await startGoogleOAuth();
+      await startGoogleOAuth(nextPath);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to start Google OAuth.");
+      setError(
+        err instanceof Error ? err.message : "Unable to start Google OAuth.",
+      );
     }
   };
 
@@ -75,11 +85,16 @@ export default function RegisterPage() {
       title="Create an ATLAS Account"
       subtitle="Register with email and password or sign in with Google."
     >
-      <section className="mx-auto max-w-md rounded-xl border border-slate-800 bg-slate-900/70 p-6 space-y-5">
+      <section className="relative mx-auto max-w-md space-y-5 overflow-hidden rounded-2xl border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-surface)] p-6 shadow-[var(--atlas-shadow-elevated)]">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-[var(--atlas-accent-primary)]/70 to-transparent"
+        />
+
         {error && (
           <div
             role="alert"
-            className="rounded-lg border border-rose-700 bg-rose-950/60 px-4 py-3 text-sm text-rose-200"
+            className="rounded-lg border border-[var(--atlas-status-danger)]/40 bg-[var(--atlas-status-danger-soft)] px-4 py-3 text-sm text-[var(--atlas-status-danger)]"
           >
             {error}
           </div>
@@ -87,7 +102,10 @@ export default function RegisterPage() {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label htmlFor="reg-name" className="block text-xs font-medium text-slate-300">
+            <label
+              htmlFor="reg-name"
+              className="block text-xs font-medium text-[var(--atlas-text-secondary)]"
+            >
               Full Name (optional)
             </label>
             <input
@@ -97,12 +115,15 @@ export default function RegisterPage() {
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
               placeholder="Ada Lovelace"
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none"
+              className="mt-1.5 w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 text-sm text-[var(--atlas-text-primary)] placeholder:text-[var(--atlas-text-muted)] focus:border-[var(--atlas-accent-primary)] focus:outline-none"
             />
           </div>
 
           <div>
-            <label htmlFor="reg-email" className="block text-xs font-medium text-slate-300">
+            <label
+              htmlFor="reg-email"
+              className="block text-xs font-medium text-[var(--atlas-text-secondary)]"
+            >
               Email Address
             </label>
             <input
@@ -113,12 +134,15 @@ export default function RegisterPage() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none"
+              className="mt-1.5 w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 text-sm text-[var(--atlas-text-primary)] placeholder:text-[var(--atlas-text-muted)] focus:border-[var(--atlas-accent-primary)] focus:outline-none"
             />
           </div>
 
           <div>
-            <label htmlFor="reg-password" className="block text-xs font-medium text-slate-300">
+            <label
+              htmlFor="reg-password"
+              className="block text-xs font-medium text-[var(--atlas-text-secondary)]"
+            >
               Password
             </label>
             <input
@@ -131,13 +155,16 @@ export default function RegisterPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Minimum 10 characters with letters & numbers"
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none"
+              className="mt-1.5 w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 text-sm text-[var(--atlas-text-primary)] placeholder:text-[var(--atlas-text-muted)] focus:border-[var(--atlas-accent-primary)] focus:outline-none"
             />
             <PasswordStrengthIndicator password={password} />
           </div>
 
           <div>
-            <label htmlFor="reg-confirm" className="block text-xs font-medium text-slate-300">
+            <label
+              htmlFor="reg-confirm"
+              className="block text-xs font-medium text-[var(--atlas-text-secondary)]"
+            >
               Confirm Password
             </label>
             <input
@@ -148,34 +175,62 @@ export default function RegisterPage() {
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               placeholder="Repeat password"
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none"
+              className="mt-1.5 w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 text-sm text-[var(--atlas-text-primary)] placeholder:text-[var(--atlas-text-muted)] focus:border-[var(--atlas-accent-primary)] focus:outline-none"
             />
           </div>
 
           <button
             type="submit"
             disabled={submitting}
-            className="w-full rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+            className="w-full rounded-lg bg-[var(--atlas-accent-primary)] px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:brightness-110 disabled:opacity-50 atlas-on-accent"
           >
             {submitting ? "Creating Account..." : "Register"}
           </button>
         </form>
 
+        <div className="relative py-1">
+          <div className="absolute inset-0 flex items-center">
+            <div className="w-full border-t border-[var(--atlas-border-subtle)]" />
+          </div>
+          <div className="relative flex justify-center text-xs uppercase">
+            <span className="bg-[var(--atlas-bg-surface)] px-2.5 font-mono text-[10px] tracking-wider text-[var(--atlas-text-muted)]">
+              Or
+            </span>
+          </div>
+        </div>
+
         <button
           type="button"
           onClick={() => void handleGoogle()}
-          className="w-full rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700"
+          className="w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-elevated)] px-4 py-2 text-sm font-medium text-[var(--atlas-text-primary)] transition hover:border-[var(--atlas-accent-primary)]/40"
         >
           Continue with Google
         </button>
 
-        <p className="text-center text-xs text-slate-400">
+        <p className="text-center text-xs text-[var(--atlas-text-secondary)]">
           Already have an account?{" "}
-          <Link href="/login" className="text-cyan-400 hover:underline">
+          <Link
+            href={buildAuthRouteWithNext("/login", rawNext)}
+            className="font-medium text-[var(--atlas-accent-primary)] hover:underline"
+          >
             Sign in
           </Link>
         </p>
       </section>
     </AppShell>
+  );
+}
+
+export default function RegisterPage() {
+  return (
+    <Suspense
+      fallback={
+        <main className="p-10 text-sm text-[var(--atlas-text-muted)]">
+          Loading...
+        </main>
+      }
+    >
+      <RegisterInner />
+    </Suspense>
   );
 }

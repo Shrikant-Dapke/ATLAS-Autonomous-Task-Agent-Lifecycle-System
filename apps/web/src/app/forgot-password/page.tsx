@@ -38,20 +38,33 @@ export default function ForgotPasswordPage() {
       title="Reset Your Password"
       subtitle="Enter your email address to receive a single-use password reset link."
     >
-      <section className="mx-auto max-w-md rounded-xl border border-slate-800 bg-slate-900/70 p-6 space-y-5">
+      <section className="relative mx-auto max-w-md space-y-5 overflow-hidden rounded-2xl border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-surface)] p-6 shadow-[var(--atlas-shadow-elevated)]">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-[var(--atlas-accent-primary)]/70 to-transparent"
+        />
         {message && (
-          <p className="rounded-lg border border-emerald-700 bg-emerald-950/60 p-3 text-sm text-emerald-200">
+          <p
+            role="status"
+            className="rounded-lg border border-[var(--atlas-status-ok)]/40 bg-[var(--atlas-status-ok-soft)] p-3 text-sm text-[var(--atlas-status-ok)]"
+          >
             {message}
           </p>
         )}
         {error && (
-          <p className="rounded-lg border border-rose-700 bg-rose-950/60 p-3 text-sm text-rose-200">
+          <p
+            role="alert"
+            className="rounded-lg border border-[var(--atlas-status-danger)]/40 bg-[var(--atlas-status-danger-soft)] p-3 text-sm text-[var(--atlas-status-danger)]"
+          >
             {error}
           </p>
         )}
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label htmlFor="forgot-email" className="block text-xs font-medium text-slate-300">
+            <label
+              htmlFor="forgot-email"
+              className="block text-xs font-medium text-[var(--atlas-text-secondary)]"
+            >
               Email Address
             </label>
             <input
@@ -61,22 +74,28 @@ export default function ForgotPasswordPage() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+              className="mt-1.5 w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 text-sm text-[var(--atlas-text-primary)] placeholder:text-[var(--atlas-text-muted)] focus:border-[var(--atlas-accent-primary)] focus:outline-none"
             />
           </div>
           <button
             type="submit"
             disabled={submitting}
-            className="w-full rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+            className="w-full rounded-lg bg-[var(--atlas-accent-primary)] px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:brightness-110 disabled:opacity-50 atlas-on-accent"
           >
             {submitting ? "Sending..." : "Send Reset Link"}
           </button>
         </form>
         <div className="flex justify-between text-xs">
-          <Link href="/login" className="text-cyan-400 hover:underline">
+          <Link
+            href="/login"
+            className="font-medium text-[var(--atlas-accent-primary)] hover:underline"
+          >
             Back to Sign In
           </Link>
-          <Link href="/" className="text-slate-400 hover:underline">
+          <Link
+            href="/"
+            className="text-[var(--atlas-text-secondary)] hover:text-[var(--atlas-text-primary)] hover:underline"
+          >
             Overview
           </Link>
         </div>

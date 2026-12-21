@@ -72,14 +72,14 @@ export function TaskControls({
         setFeedback({
           kind: "success",
           title: "Plan Generated",
-          message: "Review the validated execution plan before running.",
+          message: "Review the validated Mission DAG before running.",
         });
       } else if (action === "replan") {
         await onPlan(true);
         setFeedback({
           kind: "success",
           title: "New Plan Revision Generated",
-          message: "The updated plan is ready for review.",
+          message: "The updated Mission DAG is ready for review.",
         });
       } else if (action === "execute") {
         await onExecute();
@@ -93,7 +93,7 @@ export function TaskControls({
         setFeedback({
           kind: "success",
           title: "Retry Scheduled",
-          message: "Failed steps are being retried.",
+          message: "Eligible failed steps are being retried.",
         });
       } else if (action === "retry_replan") {
         await onRetry(true);
@@ -177,11 +177,18 @@ export function TaskControls({
   return (
     <section
       aria-label="Task Controls"
-      className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 space-y-4"
+      className="space-y-4 rounded-2xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] p-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-white">Task Lifecycle</h2>
-        <span className="text-xs text-slate-400">
+        <div className="space-y-0.5">
+          <h2 className="text-sm font-semibold text-[var(--atlas-text-primary)]">
+            Mission Authorization &amp; Controls
+          </h2>
+          <p className="text-[11px] text-[var(--atlas-text-muted)]">
+            Plan review is separate from execution. High-risk steps always require explicit approval.
+          </p>
+        </div>
+        <span className="font-mono text-xs tabular-nums text-[var(--atlas-text-secondary)]">
           Retries: {task.retry_count}/{task.max_retries} &middot; Replans:{" "}
           {task.replan_count}/{task.max_replans}
         </span>
@@ -191,18 +198,18 @@ export function TaskControls({
         <div
           role={feedback.kind === "success" ? "status" : "alert"}
           aria-live="polite"
-          className={`rounded-xl border p-4 text-xs space-y-1 ${
+          className={`space-y-1 rounded-xl border p-4 text-xs ${
             feedback.kind === "success"
-              ? "border-emerald-700/70 bg-emerald-950/30 text-emerald-100"
+              ? "border-[var(--atlas-status-ok)]/40 bg-[var(--atlas-status-ok-soft)] text-[var(--atlas-status-ok)]"
               : feedback.kind === "warning"
-                ? "border-amber-700/70 bg-amber-950/30 text-amber-100"
-                : "border-rose-800/70 bg-rose-950/30 text-rose-100"
+                ? "border-[var(--atlas-status-warn)]/45 bg-[var(--atlas-status-warn-soft)] text-[var(--atlas-status-warn)]"
+                : "border-[var(--atlas-status-danger)]/45 bg-[var(--atlas-status-danger-soft)] text-[var(--atlas-status-danger)]"
           }`}
         >
           <p className="font-semibold">{feedback.title}</p>
           <p>{feedback.message}</p>
           {(feedback.code || feedback.requestId) && (
-            <p className="font-mono text-[11px] opacity-85">
+            <p className="font-mono text-[11px] opacity-90">
               {feedback.code ? `Code: ${feedback.code}` : ""}
               {feedback.code && feedback.requestId ? " | " : ""}
               {feedback.requestId ? `Request ID: ${feedback.requestId}` : ""}
@@ -212,17 +219,15 @@ export function TaskControls({
       )}
 
       {hints.isReadOnlyForeign && (
-        <div className="rounded-xl border border-slate-700 bg-slate-950/60 p-4 text-xs text-slate-300">
-          Read-only view: this task belongs to another user. Planning,
-          execution, retry, and cancellation controls are restricted to the task
-          owner.
+        <div className="rounded-xl border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)]/60 p-4 text-xs text-[var(--atlas-text-secondary)]">
+          Read-only view: this task belongs to another user. Planning, execution, retry, and cancellation controls are restricted to the task owner.
         </div>
       )}
 
       {!hints.isReadOnlyForeign && !hasButtons && (
-        <p className="text-xs text-slate-400">
+        <p className="text-xs text-[var(--atlas-text-muted)]">
           No lifecycle actions are currently available for status{" "}
-          <strong className="text-slate-200">{task.status}</strong>.
+          <strong className="text-[var(--atlas-text-primary)]">{task.status}</strong>.
         </p>
       )}
 
@@ -233,7 +238,7 @@ export function TaskControls({
               type="button"
               disabled={isSubmitting}
               onClick={() => void submitAction("plan")}
-              className="rounded-lg border border-cyan-500/60 bg-cyan-500/20 px-4 py-2 text-xs font-semibold text-cyan-100 hover:bg-cyan-500/30 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg bg-[var(--atlas-accent-primary)] px-4 py-2 text-xs font-semibold text-slate-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50 atlas-on-accent"
             >
               {activeAction === "plan" ? "Generating Plan..." : "Generate Plan"}
             </button>
@@ -243,7 +248,7 @@ export function TaskControls({
               type="button"
               disabled={isSubmitting}
               onClick={() => void submitAction("execute")}
-              className="rounded-lg border border-emerald-500/60 bg-emerald-600/90 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg bg-[var(--atlas-status-ok)] px-4 py-2 text-xs font-semibold text-slate-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {activeAction === "execute" ? "Starting..." : "Execute Task"}
             </button>
@@ -253,7 +258,7 @@ export function TaskControls({
               type="button"
               disabled={isSubmitting}
               onClick={() => void submitAction("retry")}
-              className="rounded-lg border border-cyan-500/60 bg-cyan-600/20 px-4 py-2 text-xs font-medium text-cyan-200 hover:bg-cyan-600/30 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg border border-[var(--atlas-accent-primary)]/45 bg-[var(--atlas-accent-primary-soft)] px-4 py-2 text-xs font-medium text-[var(--atlas-accent-primary)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {activeAction === "retry" ? "Retrying..." : "Retry Failed Steps"}
             </button>
@@ -263,7 +268,7 @@ export function TaskControls({
               type="button"
               disabled={isSubmitting}
               onClick={() => setConfirmAction("retry_replan")}
-              className="rounded-lg border border-amber-500/50 bg-amber-600/20 px-4 py-2 text-xs font-medium text-amber-200 hover:bg-amber-600/30 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg border border-[var(--atlas-status-warn)]/45 bg-[var(--atlas-status-warn-soft)] px-4 py-2 text-xs font-medium text-[var(--atlas-status-warn)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {activeAction === "retry_replan"
                 ? "Replanning..."
@@ -275,7 +280,7 @@ export function TaskControls({
               type="button"
               disabled={isSubmitting}
               onClick={() => setConfirmAction("replan")}
-              className="rounded-lg border border-slate-600 bg-slate-800 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-elevated)] px-4 py-2 text-xs font-medium text-[var(--atlas-text-primary)] transition hover:border-[var(--atlas-accent-primary)]/40 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {activeAction === "replan" ? "Replanning..." : "Replan"}
             </button>
@@ -285,7 +290,7 @@ export function TaskControls({
               type="button"
               disabled={isSubmitting}
               onClick={() => setConfirmAction("cancel")}
-              className="rounded-lg border border-rose-500/60 bg-rose-600/20 px-4 py-2 text-xs font-medium text-rose-200 hover:bg-rose-600/30 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg border border-[var(--atlas-status-danger)]/45 bg-[var(--atlas-status-danger-soft)] px-4 py-2 text-xs font-medium text-[var(--atlas-status-danger)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {activeAction === "cancel" ? "Cancelling..." : "Cancel Task"}
             </button>
@@ -333,7 +338,7 @@ export function TaskControls({
         <div className="space-y-1.5">
           <label
             htmlFor={reasonId}
-            className="block text-xs font-medium text-slate-300"
+            className="block text-xs font-medium text-[var(--atlas-text-secondary)]"
           >
             Cancellation reason (optional)
           </label>
@@ -345,7 +350,7 @@ export function TaskControls({
             value={cancelReason}
             onChange={(e) => setCancelReason(e.target.value)}
             placeholder="Optional note recorded in the task event timeline..."
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none disabled:opacity-50"
+            className="w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 text-xs text-[var(--atlas-text-primary)] placeholder:text-[var(--atlas-text-muted)] focus:border-[var(--atlas-accent-primary)] focus:outline-none disabled:opacity-50"
           />
         </div>
       </ConfirmDialog>

@@ -28,35 +28,46 @@ export function PendingApprovalsPanel({
   const sortedItems = [...items].sort(
     (a, b) => safeTimestampMs(a.expires_at) - safeTimestampMs(b.expires_at),
   );
+  const hasPending = pendingTotal > 0;
 
   return (
     <section
       aria-label="Pending approvals"
-      className="rounded-xl border border-slate-800 bg-slate-900/60 p-5"
+      className={`rounded-xl border p-4 sm:p-5 ${
+        hasPending
+          ? "border-[var(--atlas-status-warn)]/45 bg-[var(--atlas-bg-surface)]"
+          : "border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)]/75"
+      }`}
     >
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <h2 className="text-sm font-semibold text-slate-100">
+          {hasPending && (
+            <span
+              aria-hidden="true"
+              className="h-2 w-2 rounded-full bg-[var(--atlas-status-warn)]"
+            />
+          )}
+          <h2 className="text-sm font-semibold text-[var(--atlas-text-primary)]">
             Pending Approvals
           </h2>
           <span
-            className={`inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-xs font-medium ${
-              pendingTotal > 0
-                ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
-                : "border-slate-700 bg-slate-800 text-slate-300"
+            className={`inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-xs font-medium tabular-nums ${
+              hasPending
+                ? "border-[var(--atlas-status-warn)]/45 bg-[var(--atlas-status-warn-soft)] text-[var(--atlas-status-warn)]"
+                : "border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-elevated)] text-[var(--atlas-text-secondary)]"
             }`}
           >
             {pendingTotal}
           </span>
           {nextExpiresAt && (
-            <span className="text-xs text-slate-400">
+            <span className="text-xs text-[var(--atlas-text-secondary)]">
               Next expiry: {formatDateTime(nextExpiresAt)}
             </span>
           )}
         </div>
         <Link
           href="/approvals"
-          className="text-xs font-medium text-cyan-300 hover:text-cyan-200"
+          className="text-xs font-medium text-[var(--atlas-accent-primary)] hover:underline"
         >
           View all &rarr;
         </Link>
@@ -68,7 +79,7 @@ export function PendingApprovalsPanel({
           description="High-risk or approval-gated actions waiting for your decision will appear here."
         />
       ) : (
-        <div className="divide-y divide-slate-800/80 overflow-hidden rounded-lg border border-slate-800 bg-slate-950/40">
+        <div className="divide-y divide-[var(--atlas-border-subtle)] overflow-hidden rounded-lg border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/60">
           {sortedItems.map((approval) => {
             const summary = extractActionSummaryFields(
               approval.action_summary_json,
@@ -84,11 +95,11 @@ export function PendingApprovalsPanel({
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate font-mono text-sm font-medium text-slate-100">
+                    <span className="truncate font-mono text-sm font-medium text-[var(--atlas-text-primary)]">
                       {summary.toolName}
                     </span>
                     {summary.toolVersion && (
-                      <span className="text-xs text-slate-400">
+                      <span className="font-mono text-xs text-[var(--atlas-text-muted)]">
                         v{summary.toolVersion}
                       </span>
                     )}
@@ -101,7 +112,7 @@ export function PendingApprovalsPanel({
                       }
                     />
                   </div>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--atlas-text-secondary)]">
                     {summary.resolvedTarget && (
                       <span>Target: {summary.resolvedTarget}</span>
                     )}
@@ -119,10 +130,10 @@ export function PendingApprovalsPanel({
                 <div className="flex shrink-0 items-center">
                   <Link
                     href={`/approvals/${approval.id}`}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
+                    className={`whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
                       overdue
-                        ? "border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800"
-                        : "border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+                        ? "border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-elevated)] text-[var(--atlas-text-primary)] hover:border-[var(--atlas-accent-primary)]/40"
+                        : "border-[var(--atlas-status-warn)]/45 bg-[var(--atlas-status-warn-soft)] text-[var(--atlas-status-warn)] hover:brightness-110"
                     }`}
                   >
                     {overdue ? "Inspect" : "Review & Decide"}

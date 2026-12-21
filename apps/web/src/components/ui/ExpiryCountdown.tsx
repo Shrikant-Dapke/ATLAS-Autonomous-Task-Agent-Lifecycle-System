@@ -36,12 +36,14 @@ export function ExpiryCountdown({
   }, [info.isExpired, isPending, onExpire]);
 
   if (!isPending) {
-    return <span className="text-xs text-slate-500">—</span>;
+    return (
+      <span className="text-xs text-[var(--atlas-text-muted)]">—</span>
+    );
   }
 
   if (info.isExpired) {
     return (
-      <span className="inline-flex items-center rounded-full border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-xs font-medium text-rose-300">
+      <span className="inline-flex items-center rounded-full border border-[var(--atlas-status-danger)]/40 bg-[var(--atlas-status-danger-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--atlas-status-danger)]">
         Expired (awaiting sweep)
       </span>
     );
@@ -50,8 +52,10 @@ export function ExpiryCountdown({
   return (
     <span
       title={`Expires at ${expiresAt}`}
-      className={`font-mono text-xs font-medium ${
-        info.isUrgent ? "text-amber-300" : "text-slate-300"
+      className={`atlas-tabular font-mono text-xs font-medium ${
+        info.isUrgent
+          ? "text-[var(--atlas-status-warn)]"
+          : "text-[var(--atlas-text-secondary)]"
       }`}
     >
       {info.label}

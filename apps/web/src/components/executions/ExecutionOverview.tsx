@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useId, useRef, useState } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import type { ApprovalItem, ExecutionSummary } from "@atlas/shared-types";
 import { AtlasApiError } from "@/lib/api-client";
 import { formatDateTime, formatDurationBetween } from "@/lib/format";
@@ -25,6 +25,12 @@ interface ActionFeedback {
   approvalId?: string;
 }
 
+export interface ExecutionDagStepRef {
+  step_key: string;
+  step_order: number;
+  title: string;
+}
+
 export function ExecutionOverview({
   execution,
   currentUserId,
@@ -33,6 +39,10 @@ export function ExecutionOverview({
   onRetry,
   onRequestReapproval,
   onRefresh,
+  taskTitle,
+  dagStep,
+  agentLabel,
+  liveStatusBadge,
 }: {
   execution: ExecutionSummary;
   currentUserId: string | null | undefined;
@@ -41,6 +51,10 @@ export function ExecutionOverview({
   onRetry: () => Promise<ExecutionSummary>;
   onRequestReapproval: () => Promise<ApprovalItem>;
   onRefresh: () => Promise<unknown>;
+  taskTitle?: string | null;
+  dagStep?: ExecutionDagStepRef | null;
+  agentLabel?: string | null;
+  liveStatusBadge?: ReactNode;
 }) {
   const reasonId = useId();
   const [cancelReason, setCancelReason] = useState("");
@@ -141,44 +155,88 @@ export function ExecutionOverview({
   return (
     <section
       aria-label="Execution Overview"
-      className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 space-y-5"
+      className="rounded-2xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] p-5 sm:p-6 space-y-5"
     >
-      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800 pb-4">
-        <div className="space-y-2">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--atlas-border-subtle)] pb-4">
+        <div className="space-y-2.5 min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-xl font-semibold text-white">
+            <h2 className="text-xl font-semibold tracking-tight text-[var(--atlas-text-primary)] break-words">
               {execution.tool_name}
-              <span className="ml-2 font-mono text-sm font-normal text-slate-400">
+              <span className="ml-2 font-mono text-sm font-normal text-[var(--atlas-text-muted)]">
                 v{execution.tool_version}
               </span>
             </h2>
-            <span className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[11px] text-slate-300">
+            <span className="rounded-md border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-2 py-0.5 font-mono text-[11px] tabular-nums text-[var(--atlas-text-secondary)]">
               Attempt #{execution.attempt}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <StatusBadge status={execution.status} domain="execution" />
             <RiskBadge riskClass={execution.risk_class} />
-            <span className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[11px] text-slate-300">
+            <span className="rounded-md border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-2 py-0.5 font-mono text-[11px] text-[var(--atlas-text-primary)]">
               {execution.execution_location}
             </span>
+            {agentLabel && (
+              <span className="rounded-md border border-[var(--atlas-accent-secondary)]/35 bg-[var(--atlas-accent-secondary)]/10 px-2 py-0.5 text-[11px] font-medium text-[var(--atlas-accent-secondary)]">
+                {agentLabel}
+              </span>
+            )}
+            {liveStatusBadge}
           </div>
         </div>
-        <div className="space-y-1 text-xs text-slate-400 sm:text-right">
+        <div className="space-y-1 text-xs text-[var(--atlas-text-secondary)] sm:text-right shrink-0">
           <div>
-            <span className="text-slate-500">Execution ID:</span>{" "}
-            <span className="font-mono text-slate-300 break-all">
-              {execution.id}
+            <span className="text-[var(--atlas-text-muted)]">Created:</span>{" "}
+            <span className="tabular-nums text-[var(--atlas-text-primary)]">
+              {formatDateTime(execution.created_at)}
             </span>
           </div>
           <div>
-            <span className="text-slate-500">Created:</span>{" "}
-            <span className="text-slate-200">
-              {formatDateTime(execution.created_at)}
+            <span className="text-[var(--atlas-text-muted)]">Duration:</span>{" "}
+            <span className="font-mono tabular-nums text-[var(--atlas-text-primary)]">
+              {formatDurationBetween(execution.started_at, execution.finished_at)}
             </span>
           </div>
         </div>
       </div>
+
+      {/* Cross-navigation Mission & DAG Step strip */}
+      {execution.task_id && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/60 px-4 py-3 text-xs">
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--atlas-text-muted)]">
+              Mission Context
+            </p>
+            <p className="font-medium text-[var(--atlas-text-primary)] break-words">
+              {taskTitle ?? "Linked Mission"}
+              {dagStep && (
+                <span className="ml-2 font-normal text-[var(--atlas-text-secondary)]">
+                  &middot; Step {dagStep.step_order}: {dagStep.title}
+                </span>
+              )}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {dagStep && (
+              <Link
+                href={`/tasks/${encodeURIComponent(execution.task_id)}?step=${encodeURIComponent(dagStep.step_key)}`}
+                prefetch={false}
+                className="rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-surface)] px-3 py-1.5 font-medium text-[var(--atlas-text-primary)] transition-colors hover:border-[var(--atlas-accent-primary)]/50 hover:text-[var(--atlas-accent-primary)]"
+              >
+                Inspect DAG Node
+              </Link>
+            )}
+            <Link
+              href={`/tasks/${encodeURIComponent(execution.task_id)}`}
+              prefetch={false}
+              className="rounded-lg border border-[var(--atlas-accent-primary)]/40 bg-[var(--atlas-accent-primary-soft)] px-3 py-1.5 font-medium text-[var(--atlas-accent-primary)] transition-colors hover:bg-[var(--atlas-accent-primary)]/20"
+            >
+              Open Mission
+            </Link>
+          </div>
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -186,20 +244,14 @@ export function ExecutionOverview({
           aria-live="polite"
           className={`rounded-xl border p-4 text-xs space-y-1.5 ${
             feedback.kind === "success"
-              ? "border-emerald-700/70 bg-emerald-950/30 text-emerald-100"
-              : "border-rose-800/70 bg-rose-950/30 text-rose-100"
+              ? "border-[var(--atlas-status-ok)]/45 bg-[var(--atlas-status-ok-soft)] text-[var(--atlas-status-ok)]"
+              : "border-[var(--atlas-status-danger)]/45 bg-[var(--atlas-status-danger-soft)] text-[var(--atlas-status-danger)]"
           }`}
         >
-          <p
-            className={`font-semibold ${
-              feedback.kind === "success" ? "text-emerald-200" : "text-rose-200"
-            }`}
-          >
-            {feedback.title}
-          </p>
+          <p className="font-semibold">{feedback.title}</p>
           <p>{feedback.message}</p>
           {(feedback.code || feedback.requestId) && (
-            <p className="font-mono text-[11px] text-rose-300">
+            <p className="font-mono text-[11px] opacity-90">
               {feedback.code ? `Code: ${feedback.code}` : ""}
               {feedback.code && feedback.requestId ? " | " : ""}
               {feedback.requestId ? `Request ID: ${feedback.requestId}` : ""}
@@ -208,7 +260,7 @@ export function ExecutionOverview({
           {feedback.approvalId && (
             <Link
               href={`/approvals/${encodeURIComponent(feedback.approvalId)}`}
-              className="inline-block font-medium text-cyan-300 hover:underline"
+              className="inline-block font-medium text-[var(--atlas-accent-primary)] hover:underline"
             >
               Review Approval
             </Link>
@@ -217,22 +269,22 @@ export function ExecutionOverview({
       )}
 
       {hints.isReadOnlyForeign && (
-        <div className="rounded-xl border border-slate-700 bg-slate-950/60 p-4 text-xs text-slate-300">
+        <div className="rounded-xl border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-elevated)]/70 p-4 text-xs text-[var(--atlas-text-secondary)]">
           Read-only view: this execution belongs to another user. Lifecycle
           actions are restricted to the execution owner.
         </div>
       )}
 
       {hints.isTaskManaged && execution.task_id && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan-800/60 bg-cyan-950/25 p-4 text-xs text-cyan-100">
-          <p>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--atlas-accent-primary)]/35 bg-[var(--atlas-accent-primary-soft)] p-4 text-xs text-[var(--atlas-text-primary)]">
+          <p className="text-[var(--atlas-text-secondary)]">
             This execution is managed by a task. Retry and re-approval must be
             performed from the parent task.
           </p>
           <Link
             href={`/tasks/${encodeURIComponent(execution.task_id)}`}
             prefetch={false}
-            className="shrink-0 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 font-medium text-cyan-200 hover:bg-cyan-500/25"
+            className="shrink-0 rounded-lg border border-[var(--atlas-accent-primary)]/45 bg-[var(--atlas-bg-surface)] px-3 py-1.5 font-medium text-[var(--atlas-accent-primary)] hover:bg-[var(--atlas-bg-elevated)]"
           >
             Manage via Parent Task
           </Link>
@@ -240,7 +292,7 @@ export function ExecutionOverview({
       )}
 
       {(execution.status === "queued" || execution.status === "running") && (
-        <div className="rounded-lg border border-slate-800 bg-slate-950/50 px-4 py-2.5 text-xs text-slate-300">
+        <div className="rounded-lg border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/60 px-4 py-2.5 text-xs text-[var(--atlas-text-secondary)]">
           Tool output is persisted and displayed upon completion.
         </div>
       )}
@@ -252,7 +304,7 @@ export function ExecutionOverview({
               type="button"
               disabled={isSubmitting}
               onClick={() => setConfirmAction("cancel")}
-              className="rounded-lg border border-amber-500/60 bg-amber-600/20 px-4 py-2 text-xs font-medium text-amber-200 hover:bg-amber-600/30 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg border border-[var(--atlas-status-warn)]/50 bg-[var(--atlas-status-warn-soft)] px-4 py-2 text-xs font-medium text-[var(--atlas-status-warn)] transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {activeAction === "cancel" ? "Cancelling..." : "Cancel Execution"}
             </button>
@@ -262,7 +314,7 @@ export function ExecutionOverview({
               type="button"
               disabled={isSubmitting}
               onClick={() => setConfirmAction("retry")}
-              className="rounded-lg border border-cyan-500/60 bg-cyan-600/20 px-4 py-2 text-xs font-medium text-cyan-200 hover:bg-cyan-600/30 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg border border-[var(--atlas-accent-primary)]/50 bg-[var(--atlas-accent-primary-soft)] px-4 py-2 text-xs font-medium text-[var(--atlas-accent-primary)] hover:bg-[var(--atlas-accent-primary)]/20 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {activeAction === "retry" ? "Retrying..." : "Retry Execution"}
             </button>
@@ -272,7 +324,7 @@ export function ExecutionOverview({
               type="button"
               disabled={isSubmitting}
               onClick={() => setConfirmAction("reapproval")}
-              className="rounded-lg border border-emerald-500/60 bg-emerald-600/20 px-4 py-2 text-xs font-medium text-emerald-200 hover:bg-emerald-600/30 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg border border-[var(--atlas-status-ok)]/50 bg-[var(--atlas-status-ok-soft)] px-4 py-2 text-xs font-medium text-[var(--atlas-status-ok)] transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {activeAction === "reapproval"
                 ? "Requesting..."
@@ -282,114 +334,64 @@ export function ExecutionOverview({
         </div>
       )}
 
-      <dl className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-2 lg:grid-cols-3">
-        <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3">
-          <dt className="text-slate-400">Execution Location</dt>
-          <dd className="mt-1 font-mono text-slate-100">
+      {/* Telemetry Summary Grid */}
+      <dl className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3 lg:grid-cols-6">
+        <div className="rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/60 p-3">
+          <dt className="text-[11px] uppercase tracking-wider text-[var(--atlas-text-muted)]">
+            Location
+          </dt>
+          <dd className="mt-1 font-mono text-[var(--atlas-text-primary)]">
             {execution.execution_location}
           </dd>
         </div>
-        <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3">
-          <dt className="text-slate-400">Data Classification</dt>
-          <dd className="mt-1 font-medium text-slate-100">
+        <div className="rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/60 p-3">
+          <dt className="text-[11px] uppercase tracking-wider text-[var(--atlas-text-muted)]">
+            Classification
+          </dt>
+          <dd className="mt-1 font-medium text-[var(--atlas-text-primary)]">
             {execution.data_classification}
           </dd>
         </div>
-        <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3">
-          <dt className="text-slate-400">Autonomy Level</dt>
-          <dd className="mt-1 font-medium text-slate-100">
+        <div className="rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/60 p-3">
+          <dt className="text-[11px] uppercase tracking-wider text-[var(--atlas-text-muted)]">
+            Autonomy
+          </dt>
+          <dd className="mt-1 font-medium text-[var(--atlas-text-primary)]">
             {execution.autonomy_level}
           </dd>
         </div>
-        <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3">
-          <dt className="text-slate-400">Timeout</dt>
-          <dd className="mt-1 font-mono text-slate-100">
+        <div className="rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/60 p-3">
+          <dt className="text-[11px] uppercase tracking-wider text-[var(--atlas-text-muted)]">
+            Timeout
+          </dt>
+          <dd className="mt-1 font-mono tabular-nums text-[var(--atlas-text-primary)]">
             {execution.timeout_seconds}s
           </dd>
         </div>
-        <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3">
-          <dt className="text-slate-400">Duration</dt>
-          <dd className="mt-1 font-mono text-slate-100">
-            {formatDurationBetween(execution.started_at, execution.finished_at)}
-          </dd>
-        </div>
-        <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3">
-          <dt className="text-slate-400">Input Hash (SHA-256)</dt>
-          <dd className="mt-1">
-            <HashChip hash={execution.input_hash} />
-          </dd>
-        </div>
-        <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3">
-          <dt className="text-slate-400">Created At</dt>
-          <dd className="mt-1 text-slate-200">
-            {formatDateTime(execution.created_at)}
-          </dd>
-        </div>
-        <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3">
-          <dt className="text-slate-400">Started At</dt>
-          <dd className="mt-1 text-slate-200">
+        <div className="rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/60 p-3">
+          <dt className="text-[11px] uppercase tracking-wider text-[var(--atlas-text-muted)]">
+            Started
+          </dt>
+          <dd className="mt-1 tabular-nums text-[var(--atlas-text-primary)]">
             {formatDateTime(execution.started_at)}
           </dd>
         </div>
-        <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3">
-          <dt className="text-slate-400">Finished At</dt>
-          <dd className="mt-1 text-slate-200">
+        <div className="rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/60 p-3">
+          <dt className="text-[11px] uppercase tracking-wider text-[var(--atlas-text-muted)]">
+            Finished
+          </dt>
+          <dd className="mt-1 tabular-nums text-[var(--atlas-text-primary)]">
             {formatDateTime(execution.finished_at)}
-          </dd>
-        </div>
-        <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3">
-          <dt className="text-slate-400">Owner ID</dt>
-          <dd className="mt-1 font-mono text-slate-200 break-all">
-            {execution.user_id}
-          </dd>
-        </div>
-        <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3">
-          <dt className="text-slate-400">Device ID</dt>
-          <dd className="mt-1 font-mono text-slate-200 break-all">
-            {execution.device_id ?? "None"}
-          </dd>
-        </div>
-        <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3">
-          <dt className="text-slate-400">Workspace ID</dt>
-          <dd className="mt-1 font-mono text-slate-200 break-all">
-            {execution.workspace_id ?? "None"}
-          </dd>
-        </div>
-        <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3">
-          <dt className="text-slate-400">Task ID</dt>
-          <dd className="mt-1 font-mono break-all">
-            {execution.task_id ? (
-              <Link
-                href={`/tasks/${encodeURIComponent(execution.task_id)}`}
-                prefetch={false}
-                className="text-cyan-300 hover:underline"
-              >
-                {execution.task_id}
-              </Link>
-            ) : (
-              <span className="text-slate-500">Direct execution</span>
-            )}
-          </dd>
-        </div>
-        <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3">
-          <dt className="text-slate-400">Step ID</dt>
-          <dd className="mt-1 font-mono text-slate-200 break-all">
-            {execution.step_id ?? "None"}
-          </dd>
-        </div>
-        <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-3">
-          <dt className="text-slate-400">Agent Version ID</dt>
-          <dd className="mt-1 font-mono text-slate-200 break-all">
-            {execution.agent_version_id ?? "None"}
           </dd>
         </div>
       </dl>
 
+      {/* Sensitive payloads — ALL strictly collapsed by default (T12/T13) */}
       <div className="space-y-3">
         <JsonTextViewer
           data={execution.input_redacted_json}
           title="Redacted Execution Input"
-          defaultExpanded={true}
+          defaultExpanded={false}
           showSensitiveNotice={true}
           emptyLabel="No redacted input recorded."
         />
@@ -411,6 +413,83 @@ export function ExecutionOverview({
         )}
       </div>
 
+      {/* Collapsible Technical Identifiers */}
+      <details className="rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/50 px-4 py-3 text-xs">
+        <summary className="cursor-pointer select-none font-medium text-[var(--atlas-text-secondary)] hover:text-[var(--atlas-text-primary)]">
+          Technical Identifiers
+        </summary>
+        <dl className="mt-3 grid grid-cols-1 gap-3 border-t border-[var(--atlas-border-subtle)] pt-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div>
+            <dt className="text-[var(--atlas-text-muted)]">Execution ID</dt>
+            <dd className="mt-0.5 font-mono text-[var(--atlas-text-primary)] break-all">
+              {execution.id}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[var(--atlas-text-muted)]">Owner ID</dt>
+            <dd className="mt-0.5 font-mono text-[var(--atlas-text-primary)] break-all">
+              {execution.user_id}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[var(--atlas-text-muted)]">Task ID</dt>
+            <dd className="mt-0.5 font-mono break-all">
+              {execution.task_id ? (
+                <Link
+                  href={`/tasks/${encodeURIComponent(execution.task_id)}`}
+                  prefetch={false}
+                  className="text-[var(--atlas-accent-primary)] hover:underline"
+                >
+                  {execution.task_id}
+                </Link>
+              ) : (
+                <span className="text-[var(--atlas-text-muted)]">
+                  Direct execution
+                </span>
+              )}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[var(--atlas-text-muted)]">Step ID</dt>
+            <dd className="mt-0.5 font-mono text-[var(--atlas-text-primary)] break-all">
+              {execution.step_id ?? "None"}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[var(--atlas-text-muted)]">Agent Version ID</dt>
+            <dd className="mt-0.5 font-mono text-[var(--atlas-text-primary)] break-all">
+              {execution.agent_version_id ?? "None"}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[var(--atlas-text-muted)]">Device ID</dt>
+            <dd className="mt-0.5 font-mono text-[var(--atlas-text-primary)] break-all">
+              {execution.device_id ?? "None"}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[var(--atlas-text-muted)]">Workspace ID</dt>
+            <dd className="mt-0.5 font-mono text-[var(--atlas-text-primary)] break-all">
+              {execution.workspace_id ?? "None"}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[var(--atlas-text-muted)]">Idempotency Key</dt>
+            <dd className="mt-0.5 font-mono text-[var(--atlas-text-primary)] break-all">
+              {execution.idempotency_key ?? "None"}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[var(--atlas-text-muted)]">
+              Input Hash (SHA-256)
+            </dt>
+            <dd className="mt-1">
+              <HashChip hash={execution.input_hash} />
+            </dd>
+          </div>
+        </dl>
+      </details>
+
       <ConfirmDialog
         open={confirmAction === "cancel"}
         title="Cancel Execution"
@@ -426,7 +505,7 @@ export function ExecutionOverview({
         <div className="space-y-1.5">
           <label
             htmlFor={reasonId}
-            className="block text-xs font-medium text-slate-300"
+            className="block text-xs font-medium text-[var(--atlas-text-secondary)]"
           >
             Cancellation reason (optional)
           </label>
@@ -438,7 +517,7 @@ export function ExecutionOverview({
             value={cancelReason}
             onChange={(e) => setCancelReason(e.target.value)}
             placeholder="Optional note recorded in the execution audit log..."
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none disabled:opacity-50"
+            className="w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 text-xs text-[var(--atlas-text-primary)] placeholder:text-[var(--atlas-text-muted)] focus:border-[var(--atlas-accent-primary)] focus:outline-none disabled:opacity-50"
           />
         </div>
       </ConfirmDialog>

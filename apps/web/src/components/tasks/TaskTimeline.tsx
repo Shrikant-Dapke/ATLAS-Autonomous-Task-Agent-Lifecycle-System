@@ -2,6 +2,8 @@
 
 import type { TaskEventItem } from "@atlas/shared-types";
 import { formatDateTime } from "@/lib/format";
+import { TONE_DOT_CLASSES } from "@/lib/status-maps";
+import { formatTaskEvent } from "@/lib/task-events-format";
 import { JsonTextViewer } from "@/components/ui";
 
 export function TaskTimeline({
@@ -11,7 +13,7 @@ export function TaskTimeline({
 }) {
   if (!events.length) {
     return (
-      <p className="rounded-xl border border-slate-800 bg-slate-900/40 px-4 py-3 text-xs text-slate-400">
+      <p className="rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/50 px-4 py-3 text-xs text-[var(--atlas-text-muted)]">
         No task events recorded yet.
       </p>
     );
@@ -25,35 +27,53 @@ export function TaskTimeline({
       className="space-y-2.5"
       aria-live="polite"
     >
-      {ordered.map((event) => (
-        <li
-          key={event.id}
-          className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 space-y-2 text-xs"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-300">
-                #{event.sequence}
-              </span>
-              <span className="rounded-full border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-0.5 font-mono text-[11px] font-medium text-cyan-200">
-                {event.event_type}
-              </span>
+      {ordered.map((event) => {
+        const meta = formatTaskEvent(event);
+        return (
+          <li
+            key={event.id}
+            className="space-y-2 rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/50 p-3.5 text-xs"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-surface)] px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[var(--atlas-text-secondary)]">
+                    #{event.sequence}
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={`h-2 w-2 rounded-full ${TONE_DOT_CLASSES[meta.tone]}`}
+                  />
+                  <span className="font-semibold text-[var(--atlas-text-primary)]">
+                    {meta.label}
+                  </span>
+                  <span className="rounded-full border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-elevated)] px-2 py-0.5 font-mono text-[10px] text-[var(--atlas-text-muted)]">
+                    {event.event_type}
+                  </span>
+                </div>
+                {meta.summary && (
+                  <p className="text-[11px] text-[var(--atlas-text-secondary)]">
+                    {meta.summary}
+                  </p>
+                )}
+              </div>
+
+              <time
+                dateTime={event.created_at}
+                className="font-mono text-[11px] tabular-nums text-[var(--atlas-text-muted)]"
+              >
+                {formatDateTime(event.created_at)}
+              </time>
             </div>
-            <time
-              dateTime={event.created_at}
-              className="text-[11px] text-slate-400"
-            >
-              {formatDateTime(event.created_at)}
-            </time>
-          </div>
-          <JsonTextViewer
-            data={event.payload}
-            title="Event Payload"
-            defaultExpanded={false}
-            emptyLabel="No payload."
-          />
-        </li>
-      ))}
+            <JsonTextViewer
+              data={event.payload}
+              title="Event Payload"
+              defaultExpanded={false}
+              emptyLabel="No payload."
+            />
+          </li>
+        );
+      })}
     </ol>
   );
 }

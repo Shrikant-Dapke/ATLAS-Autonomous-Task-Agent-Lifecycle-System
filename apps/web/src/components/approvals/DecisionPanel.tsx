@@ -220,10 +220,17 @@ export function DecisionPanel({
   return (
     <section
       aria-label="Approval Decision"
-      className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 space-y-4"
+      className="rounded-2xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] p-5 sm:p-6 space-y-4 shadow-[0_12px_32px_rgba(0,0,0,0.22)]"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
-        <h2 className="text-base font-semibold text-white">Decision Controls</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--atlas-border-subtle)] pb-3">
+        <div>
+          <h2 className="text-base font-semibold text-[var(--atlas-text-primary)]">
+            Decision Controls
+          </h2>
+          <p className="mt-0.5 text-[11px] text-[var(--atlas-text-muted)]">
+            Cryptographically hash-bound human authorization
+          </p>
+        </div>
         <StatusBadge
           status={approval.status}
           domain="approval"
@@ -240,8 +247,8 @@ export function DecisionPanel({
       {/* Foreign-resource read-only view (D4) */}
       {!hints.isOwner && (
         <div className="space-y-4">
-          <div className="rounded-xl border border-slate-700 bg-slate-950/60 p-4 text-xs text-slate-300">
-            <p className="font-medium text-slate-100">Read-only view</p>
+          <div className="rounded-xl border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-elevated)]/70 p-4 text-xs text-[var(--atlas-text-secondary)]">
+            <p className="font-medium text-[var(--atlas-text-primary)]">Read-only view</p>
             <p className="mt-1">
               This approval belongs to another user. Only the execution owner may
               approve or reject it.
@@ -294,9 +301,9 @@ export function DecisionPanel({
 
       {/* Owner view for non-pending terminal states */}
       {hints.isOwner && approval.status !== "pending" && (
-        <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-xs text-slate-300">
+        <div className="rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/60 p-4 text-xs text-[var(--atlas-text-secondary)]">
           This approval request is{" "}
-          <strong className="text-slate-100">{approval.status}</strong> and no
+          <strong className="text-[var(--atlas-text-primary)]">{approval.status}</strong> and no
           further decisions can be submitted.
         </div>
       )}
@@ -321,7 +328,7 @@ export function DecisionPanel({
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => setConfirmAction("cancel")}
-                className="rounded-lg border border-amber-500/60 bg-amber-600/20 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-600/30 disabled:opacity-50"
+                className="rounded-lg border border-[var(--atlas-status-warn)]/50 bg-[var(--atlas-status-warn-soft)] px-3 py-1.5 text-xs font-medium text-[var(--atlas-status-warn)] transition-colors hover:brightness-110 disabled:opacity-50"
               >
                 Cancel Request
               </button>
@@ -333,8 +340,8 @@ export function DecisionPanel({
       {/* Owner active pending decision controls */}
       {hints.isOwner && approval.status === "pending" && !effectiveExpired && (
         <div className="space-y-4">
-          <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 text-xs space-y-1.5">
-            <p className="text-slate-300">
+          <div className="rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/70 p-3.5 text-xs space-y-2">
+            <p className="text-[var(--atlas-text-secondary)]">
               Approving submits this exact server-verified SHA-256 hash:
             </p>
             <HashChip hash={approval.action_hash} label="Expected Hash" />
@@ -343,7 +350,7 @@ export function DecisionPanel({
           <div className="space-y-1.5">
             <label
               htmlFor={reasonId}
-              className="block text-xs font-medium text-slate-300"
+              className="block text-xs font-medium text-[var(--atlas-text-secondary)]"
             >
               Decision reason (optional)
             </label>
@@ -355,7 +362,7 @@ export function DecisionPanel({
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder="Optional note recorded in the approval audit log..."
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none disabled:opacity-50"
+              className="w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 text-xs text-[var(--atlas-text-primary)] placeholder:text-[var(--atlas-text-muted)] focus:border-[var(--atlas-accent-primary)] focus:outline-none disabled:opacity-50"
             />
           </div>
 
@@ -364,7 +371,7 @@ export function DecisionPanel({
               type="button"
               disabled={!canApprove || isSubmitting}
               onClick={handleApproveClick}
-              className="rounded-lg border border-emerald-500/60 bg-emerald-600/90 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg border border-emerald-500/60 bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {activeAction === "approve" ? "Approving..." : "Approve Action"}
             </button>
@@ -372,7 +379,7 @@ export function DecisionPanel({
               type="button"
               disabled={!canReject || isSubmitting}
               onClick={() => setConfirmAction("reject")}
-              className="rounded-lg border border-rose-500/60 bg-rose-600/90 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg border border-rose-500/60 bg-rose-600/90 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {activeAction === "reject" ? "Rejecting..." : "Reject Action"}
             </button>
@@ -381,7 +388,7 @@ export function DecisionPanel({
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => setConfirmAction("cancel")}
-                className="rounded-lg border border-slate-600 bg-slate-800 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                className="rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-elevated)] px-4 py-2 text-xs font-medium text-[var(--atlas-text-primary)] transition-colors hover:border-[var(--atlas-text-muted)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {activeAction === "cancel" ? "Cancelling..." : "Cancel Request"}
               </button>

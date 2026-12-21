@@ -307,6 +307,11 @@ describe("ApprovalSummaryCard", () => {
     expect(screen.getByText(/Step 1: List Files/i)).toBeInTheDocument();
     expect(screen.getByText(xssObjective)).toBeInTheDocument();
     expect(screen.getByText("Looks safe")).toBeInTheDocument();
+    // Sensitive redacted action input must remain collapsed by default (T12/T13).
+    expect(screen.queryByText(/"command": "ls -la"/)).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: /Show Redacted Action Input/i }),
+    );
     expect(screen.getByText(/"command": "ls -la"/)).toBeInTheDocument();
     expect(container.querySelector("script")).toBeNull();
   });

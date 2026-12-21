@@ -39,7 +39,10 @@ function ResetPasswordInner() {
 
     setSubmitting(true);
     try {
-      const res = await api.resetPassword({ token: token.trim(), new_password: newPassword });
+      const res = await api.resetPassword({
+        token: token.trim(),
+        new_password: newPassword,
+      });
       setMessage(res.message);
       setNewPassword("");
       setConfirmPassword("");
@@ -55,23 +58,39 @@ function ResetPasswordInner() {
       title="Choose a New Password"
       subtitle="Completing a password reset revokes all existing sessions across devices."
     >
-      <section className="mx-auto max-w-md rounded-xl border border-slate-800 bg-slate-900/70 p-6 space-y-5">
+      <section className="relative mx-auto max-w-md space-y-5 overflow-hidden rounded-2xl border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-surface)] p-6 shadow-[var(--atlas-shadow-elevated)]">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-[var(--atlas-accent-primary)]/70 to-transparent"
+        />
         {message && (
-          <div className="rounded-lg border border-emerald-700 bg-emerald-950/60 p-3 text-sm text-emerald-200 space-y-2">
+          <div
+            role="status"
+            className="space-y-2 rounded-lg border border-[var(--atlas-status-ok)]/40 bg-[var(--atlas-status-ok-soft)] p-3 text-sm text-[var(--atlas-status-ok)]"
+          >
             <p>{message}</p>
-            <Link href="/login" className="inline-block text-xs font-semibold text-cyan-300 underline">
+            <Link
+              href="/login"
+              className="inline-block text-xs font-semibold text-[var(--atlas-accent-primary)] underline"
+            >
               Proceed to Sign In
             </Link>
           </div>
         )}
         {error && (
-          <p className="rounded-lg border border-rose-700 bg-rose-950/60 p-3 text-sm text-rose-200">
+          <p
+            role="alert"
+            className="rounded-lg border border-[var(--atlas-status-danger)]/40 bg-[var(--atlas-status-danger-soft)] p-3 text-sm text-[var(--atlas-status-danger)]"
+          >
             {error}
           </p>
         )}
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label htmlFor="reset-token" className="block text-xs font-medium text-slate-300">
+            <label
+              htmlFor="reset-token"
+              className="block text-xs font-medium text-[var(--atlas-text-secondary)]"
+            >
               Reset Token
             </label>
             <input
@@ -81,11 +100,14 @@ function ResetPasswordInner() {
               value={token}
               onChange={(e) => setToken(e.target.value)}
               placeholder="Reset token"
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+              className="mt-1.5 w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 font-mono text-sm text-[var(--atlas-text-primary)] placeholder:text-[var(--atlas-text-muted)] focus:border-[var(--atlas-accent-primary)] focus:outline-none"
             />
           </div>
           <div>
-            <label htmlFor="reset-password" className="block text-xs font-medium text-slate-300">
+            <label
+              htmlFor="reset-password"
+              className="block text-xs font-medium text-[var(--atlas-text-secondary)]"
+            >
               New Password
             </label>
             <input
@@ -96,12 +118,15 @@ function ResetPasswordInner() {
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               placeholder="New password"
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+              className="mt-1.5 w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 text-sm text-[var(--atlas-text-primary)] placeholder:text-[var(--atlas-text-muted)] focus:border-[var(--atlas-accent-primary)] focus:outline-none"
             />
             <PasswordStrengthIndicator password={newPassword} />
           </div>
           <div>
-            <label htmlFor="reset-confirm" className="block text-xs font-medium text-slate-300">
+            <label
+              htmlFor="reset-confirm"
+              className="block text-xs font-medium text-[var(--atlas-text-secondary)]"
+            >
               Confirm New Password
             </label>
             <input
@@ -111,18 +136,21 @@ function ResetPasswordInner() {
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               placeholder="Confirm new password"
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+              className="mt-1.5 w-full rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-3 py-2 text-sm text-[var(--atlas-text-primary)] placeholder:text-[var(--atlas-text-muted)] focus:border-[var(--atlas-accent-primary)] focus:outline-none"
             />
           </div>
           <button
             type="submit"
             disabled={submitting}
-            className="w-full rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+            className="w-full rounded-lg bg-[var(--atlas-accent-primary)] px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:brightness-110 disabled:opacity-50 atlas-on-accent"
           >
             {submitting ? "Resetting..." : "Reset Password"}
           </button>
         </form>
-        <Link href="/login" className="block text-xs text-cyan-400 hover:underline">
+        <Link
+          href="/login"
+          className="block text-xs font-medium text-[var(--atlas-accent-primary)] hover:underline"
+        >
           Back to Sign In
         </Link>
       </section>
@@ -132,7 +160,13 @@ function ResetPasswordInner() {
 
 export default function ResetPasswordPage() {
   return (
-    <Suspense fallback={<main className="p-10 text-sm text-slate-400">Loading...</main>}>
+    <Suspense
+      fallback={
+        <main className="p-10 text-sm text-[var(--atlas-text-muted)]">
+          Loading...
+        </main>
+      }
+    >
       <ResetPasswordInner />
     </Suspense>
   );

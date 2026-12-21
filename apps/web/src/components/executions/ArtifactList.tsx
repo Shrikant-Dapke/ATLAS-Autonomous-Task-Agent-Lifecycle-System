@@ -43,7 +43,7 @@ export function ArtifactList({
 
   if (!artifacts.length) {
     return (
-      <p className="rounded-xl border border-slate-800 bg-slate-900/40 px-4 py-3 text-xs text-slate-400">
+      <p className="rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/50 px-4 py-3 text-xs text-[var(--atlas-text-muted)]">
         No artifacts produced by this execution.
       </p>
     );
@@ -52,19 +52,19 @@ export function ArtifactList({
   return (
     <div className="space-y-3">
       {isForeign && (
-        <div className="rounded-lg border border-slate-700 bg-slate-950/60 px-4 py-2.5 text-xs text-slate-300">
+        <div className="rounded-lg border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-elevated)]/70 px-4 py-2.5 text-xs text-[var(--atlas-text-secondary)]">
           Artifact downloads are restricted to the execution owner.
         </div>
       )}
       {!isForeign && !canDownload && (
-        <div className="rounded-lg border border-amber-700/60 bg-amber-950/25 px-4 py-2.5 text-xs text-amber-200">
+        <div className="rounded-lg border border-[var(--atlas-status-warn)]/45 bg-[var(--atlas-status-warn-soft)] px-4 py-2.5 text-xs text-[var(--atlas-status-warn)]">
           Your account lacks artifacts:read:own permission to download artifacts.
         </div>
       )}
       {downloadError && (
         <div
           role="alert"
-          className="rounded-lg border border-rose-800/70 bg-rose-950/30 px-4 py-2.5 text-xs text-rose-100"
+          className="rounded-lg border border-[var(--atlas-status-danger)]/45 bg-[var(--atlas-status-danger-soft)] px-4 py-2.5 text-xs text-[var(--atlas-status-danger)]"
         >
           {downloadError}
         </div>
@@ -74,20 +74,22 @@ export function ArtifactList({
         {artifacts.map((artifact) => (
           <li
             key={artifact.id}
-            className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs"
+            className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-canvas)]/60 p-4 text-xs"
           >
             <div className="space-y-1.5 min-w-0">
-              <p className="font-mono text-sm font-medium text-slate-100 break-all">
+              <p className="font-mono text-sm font-medium text-[var(--atlas-text-primary)] break-all">
                 {artifact.filename}
               </p>
-              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-                <span className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-slate-300">
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--atlas-text-muted)]">
+                <span className="rounded-md border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-surface)] px-1.5 py-0.5 font-mono text-[var(--atlas-text-secondary)]">
                   {artifact.media_type}
                 </span>
-                <span className="font-mono text-slate-300">
+                <span className="font-mono tabular-nums text-[var(--atlas-text-secondary)]">
                   {formatBytes(artifact.size_bytes)}
                 </span>
-                <span>Created {formatDateTime(artifact.created_at)}</span>
+                <span className="tabular-nums">
+                  Created {formatDateTime(artifact.created_at)}
+                </span>
               </div>
               <HashChip hash={artifact.sha256} label="SHA-256" />
             </div>
@@ -97,7 +99,7 @@ export function ArtifactList({
                 type="button"
                 disabled={downloadingId === artifact.id}
                 onClick={() => void handleDownload(artifact)}
-                className="shrink-0 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+                className="shrink-0 rounded-lg border border-[var(--atlas-accent-primary)]/40 bg-[var(--atlas-accent-primary-soft)] px-3 py-1.5 text-xs font-medium text-[var(--atlas-accent-primary)] transition-colors hover:bg-[var(--atlas-accent-primary)]/20 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {downloadingId === artifact.id ? "Downloading..." : "Download"}
               </button>

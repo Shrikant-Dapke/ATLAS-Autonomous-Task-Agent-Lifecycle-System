@@ -31,6 +31,10 @@ import {
   createAuthedRequester,
   SESSION_EXPIRED_NOTICE,
 } from "@/lib/authed-request";
+import {
+  clearOAuthNextPath,
+  persistOAuthNextPath,
+} from "@/lib/post-auth-redirect";
 
 interface AuthContextValue {
   api: AtlasApiClient;
@@ -51,7 +55,7 @@ interface AuthContextValue {
   register: (payload: RegisterRequest) => Promise<WebAuthResponse>;
   logout: (allDevices?: boolean) => Promise<string | null>;
   clearAuthState: () => void;
-  startGoogleOAuth: () => Promise<void>;
+  startGoogleOAuth: (nextPath?: string | null) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -209,6 +213,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           signoutError = err instanceof Error ? err.message : "Sign out request failed";
         }
       } finally {
+        clearOAuthNextPath();
         setIsLoggingOut(false);
         accessTokenRef.current = null;
         setAccessToken(null);
@@ -225,10 +230,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [accessToken, api, isLoggingOut],
   );
 
-  const startGoogleOAuth = useCallback(async () => {
-    const res = await api.startGoogleOAuth(accessToken);
-    window.location.href = res.authorization_url;
-  }, [accessToken, api]);
+  const startGoogleOAuth = useCallback(
+    async (nextPath?: string | null) => {
+      persistOAuthNextPath(nextPath);
+      try {
+        const res = await api.startGoogleOAuth(accessToken);
+        window.location.href = res.authorization_url;
+      } catch (err) {
+        clearOAuthNextPath();
+        throw err;
+      }
+    },
+    [accessToken, api],
+  );
 
   const refreshAccessToken = useCallback(
     async (failedToken?: string): Promise<string> => {

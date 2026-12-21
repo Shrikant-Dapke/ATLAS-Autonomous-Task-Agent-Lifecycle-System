@@ -147,24 +147,31 @@ async function runModeSuite(browser, mode, webPort, apiPort, createdEmails) {
     });
 
     const refreshObservations = [];
+    const pendingResponseReads = [];
     let registerResponseJson = null;
 
-    page.on("response", async (res) => {
+    page.on("response", (res) => {
       const url = res.url();
       if (url.endsWith("/api/v1/auth/refresh")) {
-        let parsed = null;
-        try {
-          parsed = await res.json();
-        } catch {
-          parsed = null;
-        }
-        refreshObservations.push({ status: res.status(), body: parsed });
+        const readTask = (async () => {
+          let parsed = null;
+          try {
+            parsed = await res.json();
+          } catch {
+            parsed = null;
+          }
+          refreshObservations.push({ status: res.status(), body: parsed });
+        })();
+        pendingResponseReads.push(readTask);
       } else if (url.endsWith("/api/v1/auth/register")) {
-        try {
-          registerResponseJson = await res.json();
-        } catch {
-          registerResponseJson = null;
-        }
+        const readTask = (async () => {
+          try {
+            registerResponseJson = await res.json();
+          } catch {
+            registerResponseJson = null;
+          }
+        })();
+        pendingResponseReads.push(readTask);
       }
     });
 
@@ -182,6 +189,8 @@ async function runModeSuite(browser, mode, webPort, apiPort, createdEmails) {
     }
 
     // Initial anonymous mount should reject unauthenticated silent refresh cleanly once
+    await Promise.all(pendingResponseReads);
+    pendingResponseReads.length = 0;
     assert.equal(refreshObservations.length, 1);
     assert.equal(refreshObservations[0].status, 401);
 
@@ -195,7 +204,10 @@ async function runModeSuite(browser, mode, webPort, apiPort, createdEmails) {
     await page.getByPlaceholder("Minimum 10 characters with letters & numbers").fill(password);
     await page.getByRole("button", { name: "Register" }).click();
 
-    await page.getByText("Active & Recent Sessions").waitFor({ timeout: 15_000 });
+    await page.getByRole("region", { name: "Goal Launcher" }).waitFor({ timeout: 15_000 });
+    await Promise.all(pendingResponseReads);
+    pendingResponseReads.length = 0;
+    assert.match(page.url(), /\/dashboard$/, "Expected redirect to /dashboard after registration");
     assert.ok(registerResponseJson, "Expected /auth/register JSON response");
     assert.equal("refresh_token" in registerResponseJson, false, "Web JSON must never leak refresh_token");
 
@@ -218,8 +230,11 @@ async function runModeSuite(browser, mode, webPort, apiPort, createdEmails) {
 
     // Reload under active React StrictMode (in next dev) or next start: must not trigger token reuse
     refreshObservations.length = 0;
+    pendingResponseReads.length = 0;
     await page.reload({ waitUntil: "networkidle" });
-    await page.getByText("Active & Recent Sessions").waitFor({ timeout: 15_000 });
+    await page.getByRole("region", { name: "Goal Launcher" }).waitFor({ timeout: 15_000 });
+    await Promise.all(pendingResponseReads);
+    pendingResponseReads.length = 0;
     assert.equal(refreshObservations.length, 1, `Expected single refresh on ${mode} reload`);
     assert.equal(refreshObservations[0].status, 200);
     assert.equal("refresh_token" in refreshObservations[0].body, false);
@@ -227,8 +242,11 @@ async function runModeSuite(browser, mode, webPort, apiPort, createdEmails) {
     // Wait past StrictMode 1500ms dedup cache expiry -> verify subsequent legitimate refresh occurs
     await delay(1700);
     refreshObservations.length = 0;
+    pendingResponseReads.length = 0;
     await page.reload({ waitUntil: "networkidle" });
-    await page.getByText("Active & Recent Sessions").waitFor({ timeout: 15_000 });
+    await page.getByRole("region", { name: "Goal Launcher" }).waitFor({ timeout: 15_000 });
+    await Promise.all(pendingResponseReads);
+    pendingResponseReads.length = 0;
     assert.equal(refreshObservations.length, 1, `Expected second refresh after TTL on ${mode}`);
     assert.equal(refreshObservations[0].status, 200);
 
@@ -285,6 +303,10 @@ async function runModeSuite(browser, mode, webPort, apiPort, createdEmails) {
       cookiesAfterLogout.some((c) => c.name === "atlas_oauth_state" && c.value !== ""),
       false,
     );
+
+    // Navigate back to public entry page for live HTTP 503 /ready degradation check
+    await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Refresh Status" }).waitFor({ timeout: 15_000 });
 
     // Malformed HTTP 503 /ready response must degrade safely without uncaught React crash
     await page.route("**/api/v1/ready", async (route) => {

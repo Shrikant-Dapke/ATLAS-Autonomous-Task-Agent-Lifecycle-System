@@ -6,17 +6,38 @@ import {
   formatDateTime,
   formatRelativeTime,
   isApprovalOverduePending,
+  truncateHash,
 } from "@/lib/format";
 import {
   EmptyState,
   ExpiryCountdown,
-  HashChip,
   RiskBadge,
   StatusBadge,
 } from "@/components/ui";
 import { extractActionSummaryFields } from "./action-summary";
 
-export function ApprovalQueue({ items }: { items: readonly ApprovalItem[] }) {
+function getPriorityStripeClass(
+  riskClass: string,
+  overdue: boolean,
+): string {
+  if (overdue || riskClass === "critical") {
+    return "border-l-2 border-l-[var(--atlas-status-danger)]";
+  }
+  if (riskClass === "high") {
+    return "border-l-2 border-l-[var(--atlas-status-high)]";
+  }
+  return "border-l-2 border-l-[var(--atlas-status-warn)]";
+}
+
+export function ApprovalQueue({
+  items,
+  selectedId,
+  onSelect,
+}: {
+  items: readonly ApprovalItem[];
+  selectedId?: string | null;
+  onSelect?: (approval: ApprovalItem) => void;
+}) {
   if (!items.length) {
     return (
       <EmptyState
@@ -26,96 +47,140 @@ export function ApprovalQueue({ items }: { items: readonly ApprovalItem[] }) {
     );
   }
 
+  const isCompact = Boolean(selectedId);
+  const cellPad = isCompact ? "px-3 py-3 align-top" : "px-4 py-3.5 align-top";
+  const headPad = isCompact ? "px-3 py-2.5 font-medium" : "px-4 py-3 font-medium";
+
   return (
     <div className="space-y-3">
-      {/* Desktop table */}
-      <div className="hidden overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/50 md:block">
-        <table className="min-w-full divide-y divide-slate-800 text-left text-xs">
-          <thead className="bg-slate-900/90 text-[11px] uppercase tracking-wide text-slate-400">
+      {/* Desktop table — redacted_input is intentionally never exposed in list rows */}
+      <div className="hidden overflow-x-auto rounded-2xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] md:block">
+        <table className="min-w-full divide-y divide-[var(--atlas-border-subtle)] text-left text-xs">
+          <thead className="bg-[var(--atlas-bg-canvas)]/70 text-[11px] uppercase tracking-wider text-[var(--atlas-text-muted)]">
             <tr>
-              <th scope="col" className="px-4 py-3 font-medium">
+              <th scope="col" className={headPad}>
                 Action
               </th>
-              <th scope="col" className="px-4 py-3 font-medium">
+              <th scope="col" className={headPad}>
                 Risk
               </th>
-              <th scope="col" className="px-4 py-3 font-medium">
+              <th scope="col" className={headPad}>
                 Status
               </th>
-              <th scope="col" className="px-4 py-3 font-medium">
+              <th scope="col" className={headPad}>
                 Expiry
               </th>
-              <th scope="col" className="px-4 py-3 font-medium">
-                Action Hash
-              </th>
-              <th scope="col" className="px-4 py-3 font-medium">
+              <th
+                scope="col"
+                className={isCompact ? `${headPad} hidden 2xl:table-cell` : headPad}
+              >
                 Requested
               </th>
-              <th scope="col" className="px-4 py-3 text-right font-medium">
+              <th scope="col" className={`${headPad} text-right`}>
                 Review
               </th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-800/80">
+          <tbody className="divide-y divide-[var(--atlas-border-subtle)]">
             {items.map((item) => {
               const summary = extractActionSummaryFields(item.action_summary_json);
               const overdue = isApprovalOverduePending(item.status, item.expires_at);
+              const isSelected = selectedId === item.id;
               return (
-                <tr key={item.id} className="hover:bg-slate-900/80">
-                  <td className="px-4 py-3 align-top">
-                    <div className="font-medium text-slate-100">
+                <tr
+                  key={item.id}
+                  data-selected={isSelected ? "true" : undefined}
+                  className={`transition-colors ${getPriorityStripeClass(item.risk_class, overdue)} ${
+                    isSelected
+                      ? "bg-[var(--atlas-accent-primary-soft)]/55"
+                      : "hover:bg-[var(--atlas-bg-elevated)]/55"
+                  }`}
+                >
+                  <td className={cellPad}>
+                    <div className="font-semibold text-[var(--atlas-text-primary)]">
                       {summary.toolName}
                       {summary.toolVersion && (
-                        <span className="ml-1.5 font-mono text-[11px] font-normal text-slate-400">
+                        <span className="ml-1.5 font-mono text-[11px] font-normal text-[var(--atlas-text-muted)]">
                           v{summary.toolVersion}
                         </span>
                       )}
                     </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--atlas-text-secondary)]">
                       {summary.resolvedTarget && (
-                        <span className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-slate-300">
+                        <span className="rounded-md border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-1.5 py-0.5 font-mono text-[var(--atlas-text-primary)]">
                           {summary.resolvedTarget}
                         </span>
                       )}
                       {summary.dataClassification && (
-                        <span className="rounded border border-slate-800 bg-slate-950/70 px-1.5 py-0.5 text-slate-300">
+                        <span className="rounded-md border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-elevated)] px-1.5 py-0.5 text-[var(--atlas-text-secondary)]">
                           {summary.dataClassification}
                         </span>
                       )}
+                      <span
+                        className="font-mono text-[10px] text-[var(--atlas-text-muted)]"
+                        title={item.execution_id}
+                      >
+                        exec {truncateHash(item.execution_id, 6, 4)}
+                      </span>
                     </div>
                   </td>
-                  <td className="px-4 py-3 align-top">
+                  <td className={cellPad}>
                     <RiskBadge riskClass={item.risk_class} />
                   </td>
-                  <td className="px-4 py-3 align-top">
+                  <td className={cellPad}>
                     <StatusBadge
                       status={item.status}
                       domain="approval"
                       labelOverride={overdue ? "Expired (awaiting sweep)" : undefined}
                     />
                   </td>
-                  <td className="px-4 py-3 align-top">
+                  <td className={`${cellPad} whitespace-nowrap`}>
                     <ExpiryCountdown
                       expiresAt={item.expires_at}
                       status={item.status}
                     />
                   </td>
-                  <td className="px-4 py-3 align-top">
-                    <HashChip hash={item.action_hash} />
-                  </td>
-                  <td className="px-4 py-3 align-top text-slate-300">
+                  <td
+                    className={
+                      isCompact
+                        ? `${cellPad} hidden 2xl:table-cell text-[var(--atlas-text-secondary)]`
+                        : `${cellPad} text-[var(--atlas-text-secondary)]`
+                    }
+                  >
                     <div>{formatRelativeTime(item.requested_at)}</div>
-                    <div className="text-[11px] text-slate-500">
+                    <div className="text-[11px] tabular-nums text-[var(--atlas-text-muted)]">
                       {formatDateTime(item.requested_at)}
                     </div>
                   </td>
-                  <td className="px-4 py-3 text-right align-top">
-                    <Link
-                      href={`/approvals/${encodeURIComponent(item.id)}`}
-                      className="inline-flex items-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25 whitespace-nowrap"
+                  <td className={`${cellPad} text-right`}>
+                    <div
+                      className={
+                        isCompact
+                          ? "inline-flex flex-col items-end gap-1.5"
+                          : "inline-flex flex-wrap items-center justify-end gap-1.5"
+                      }
                     >
-                      {overdue ? "Inspect" : "Review & Decide"}
-                    </Link>
+                      {onSelect && (
+                        <button
+                          type="button"
+                          onClick={() => onSelect(item)}
+                          aria-pressed={isSelected}
+                          className={`hidden xl:inline-flex items-center rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                            isSelected
+                              ? "border-[var(--atlas-accent-primary)]/60 bg-[var(--atlas-accent-primary-soft)] text-[var(--atlas-accent-primary)]"
+                              : "border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] text-[var(--atlas-text-secondary)] hover:text-[var(--atlas-text-primary)]"
+                          }`}
+                        >
+                          {isSelected ? "Inspecting" : "Quick Inspect"}
+                        </button>
+                      )}
+                      <Link
+                        href={`/approvals/${encodeURIComponent(item.id)}`}
+                        className="inline-flex items-center rounded-lg border border-[var(--atlas-accent-primary)]/40 bg-[var(--atlas-accent-primary-soft)] px-3 py-1.5 text-xs font-medium text-[var(--atlas-accent-primary)] transition-colors hover:bg-[var(--atlas-accent-primary)]/20 whitespace-nowrap"
+                      >
+                        {overdue ? "Inspect" : "Review & Decide"}
+                      </Link>
+                    </div>
                   </td>
                 </tr>
               );
@@ -132,19 +197,19 @@ export function ApprovalQueue({ items }: { items: readonly ApprovalItem[] }) {
           return (
             <li
               key={item.id}
-              className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"
+              className={`rounded-2xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] p-4 space-y-3 ${getPriorityStripeClass(item.risk_class, overdue)}`}
             >
               <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <p className="text-sm font-medium text-slate-100">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-[var(--atlas-text-primary)] break-words">
                     {summary.toolName}
                     {summary.toolVersion && (
-                      <span className="ml-1.5 font-mono text-xs font-normal text-slate-400">
+                      <span className="ml-1.5 font-mono text-xs font-normal text-[var(--atlas-text-muted)]">
                         v{summary.toolVersion}
                       </span>
                     )}
                   </p>
-                  <p className="mt-0.5 text-[11px] text-slate-400">
+                  <p className="mt-0.5 text-[11px] tabular-nums text-[var(--atlas-text-muted)]">
                     {formatDateTime(item.requested_at)}
                   </p>
                 </div>
@@ -158,17 +223,17 @@ export function ApprovalQueue({ items }: { items: readonly ApprovalItem[] }) {
                 />
                 <ExpiryCountdown expiresAt={item.expires_at} status={item.status} />
                 {summary.resolvedTarget && (
-                  <span className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[11px] text-slate-300">
+                  <span className="rounded-md border border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--atlas-text-primary)]">
                     {summary.resolvedTarget}
                   </span>
                 )}
               </div>
-              <div>
-                <HashChip hash={item.action_hash} label="Hash" />
+              <div className="font-mono text-[11px] text-[var(--atlas-text-muted)]">
+                exec {truncateHash(item.execution_id, 6, 4)}
               </div>
               <Link
                 href={`/approvals/${encodeURIComponent(item.id)}`}
-                className="inline-flex w-full items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-2 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25"
+                className="inline-flex w-full items-center justify-center rounded-lg border border-[var(--atlas-accent-primary)]/40 bg-[var(--atlas-accent-primary-soft)] px-3 py-2 text-xs font-medium text-[var(--atlas-accent-primary)] hover:bg-[var(--atlas-accent-primary)]/20"
               >
                 {overdue ? "Inspect" : "Review & Decide"}
               </Link>

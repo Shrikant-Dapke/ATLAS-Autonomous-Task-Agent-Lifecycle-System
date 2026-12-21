@@ -7,3 +7,9 @@ export {
   extractActionSummaryFields,
   type ExtractedActionSummary,
 } from "./action-summary";
+export {
+  describePolicyReasonCode,
+  describeRiskClass,
+  type PolicyReasonDescription,
+  type RiskClassDescription,
+} from "./policy-reasons";

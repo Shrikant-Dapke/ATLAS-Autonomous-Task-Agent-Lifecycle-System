@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import type { DashboardSummary } from "@atlas/shared-types";
-import { ExpiryCountdown, StatusBadge } from "@/components/ui";
+import { ExpiryCountdown } from "@/components/ui";
 import { formatDateTime } from "@/lib/format";
-import { EXECUTION_STATUS_META, TASK_STATUS_META } from "@/lib/status-maps";
+import { TASK_STATUS_META } from "@/lib/status-maps";
+import { TaskLifecycleBar } from "./TaskLifecycleBar";
 
 const ACTIVE_BREAKDOWN_KEYS = [
   "running",
@@ -35,93 +36,55 @@ export function SummaryCards({ summary }: { summary: DashboardSummary }) {
     count: safeCount(taskCounts, key),
   })).filter((item) => item.count > 0);
 
-  const allTaskStatusKeys = Array.from(
-    new Set([...Object.keys(TASK_STATUS_META), ...Object.keys(taskCounts)]),
-  );
-  const totalTasks = allTaskStatusKeys.reduce(
-    (sum, key) => sum + safeCount(taskCounts, key),
-    0,
-  );
-
-  const execSummary = summary.executions;
-  const exec24hCounts = execSummary?.last_24h_by_status ?? {};
-  const exec24hKeys = Array.from(
-    new Set([
-      ...Object.keys(EXECUTION_STATUS_META),
-      ...Object.keys(exec24hCounts),
-    ]),
-  );
-  const exec24hTotal = exec24hKeys.reduce(
-    (sum, key) => sum + safeCount(exec24hCounts, key),
-    0,
-  );
-  const exec24hNonZero = exec24hKeys
-    .map((key) => ({ key, count: safeCount(exec24hCounts, key) }))
-    .filter((entry) => entry.count > 0);
-
   const approvalSummary = summary.approvals;
+  const execSummary = summary.executions;
+
+  const visibleColumns = approvalSummary !== null ? "lg:grid-cols-4" : "lg:grid-cols-3";
 
   return (
-    <section aria-label="Dashboard summary" className="space-y-4">
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+    <section aria-label="Dashboard summary" className="space-y-3">
+      {/* Unified Mission Overview Telemetry Strip */}
+      <div
+        className={`grid grid-cols-1 divide-y divide-[var(--atlas-border-subtle)] overflow-hidden rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-surface)] sm:grid-cols-2 sm:divide-y-0 ${visibleColumns}`}
+      >
         <Link
           href="/tasks"
-          className="group rounded-xl border border-slate-800 bg-slate-900/60 p-5 transition hover:border-cyan-500/40 hover:bg-slate-900"
+          className="group flex flex-col justify-between p-4 transition hover:bg-[var(--atlas-bg-elevated)]/60 sm:border-r sm:border-b sm:border-[var(--atlas-border-subtle)] lg:border-b-0 sm:p-5"
         >
-          <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
-            Active Tasks
+          <p className="font-mono text-[11px] font-medium uppercase tracking-wider text-[var(--atlas-text-muted)]">
+            Active Missions
           </p>
-          <p className="mt-2 text-3xl font-semibold text-slate-100 group-hover:text-cyan-200">
+          <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-[var(--atlas-text-primary)] group-hover:text-[var(--atlas-accent-primary)] sm:text-3xl">
             {summary.tasks.active_total}
           </p>
-          <div className="mt-2 text-xs text-slate-400">
-            {activeBreakdown.length > 0 ? (
-              <span>
-                {activeBreakdown
+          <p className="mt-1.5 text-xs text-[var(--atlas-text-secondary)]">
+            {activeBreakdown.length > 0
+              ? activeBreakdown
                   .slice(0, 3)
                   .map((item) => `${item.count} ${item.label.toLowerCase()}`)
-                  .join(" | ")}
-              </span>
-            ) : (
-              <span>No active tasks</span>
-            )}
-          </div>
-        </Link>
-
-        <Link
-          href="/tasks"
-          className="group rounded-xl border border-slate-800 bg-slate-900/60 p-5 transition hover:border-cyan-500/40 hover:bg-slate-900"
-        >
-          <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
-            Task Outcomes
-          </p>
-          <p className="mt-2 text-3xl font-semibold text-emerald-300">
-            {completedTasks}
-          </p>
-          <p className="mt-2 text-xs text-slate-400">
-            Completed &middot; {failedTasks} failed &middot;{" "}
-            {cancelledExpiredTasks} cancelled/expired
+                  .join(" · ")
+              : "No active missions"}
           </p>
         </Link>
 
         {approvalSummary !== null && (
           <Link
             href="/approvals"
-            className="group rounded-xl border border-slate-800 bg-slate-900/60 p-5 transition hover:border-amber-500/40 hover:bg-slate-900"
+            className="group flex flex-col justify-between p-4 transition hover:bg-[var(--atlas-bg-elevated)]/60 sm:border-b sm:border-[var(--atlas-border-subtle)] lg:border-r lg:border-b-0 sm:p-5"
           >
-            <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
-              Pending Approvals
+            <p className="font-mono text-[11px] font-medium uppercase tracking-wider text-[var(--atlas-text-muted)]">
+              Awaiting Approval
             </p>
             <p
-              className={`mt-2 text-3xl font-semibold ${
+              className={`mt-2 font-mono text-2xl font-semibold tabular-nums sm:text-3xl ${
                 approvalSummary.pending_total > 0
-                  ? "text-amber-300"
-                  : "text-slate-100"
+                  ? "text-[var(--atlas-status-warn)]"
+                  : "text-[var(--atlas-text-primary)]"
               }`}
             >
               {approvalSummary.pending_total}
             </p>
-            <div className="mt-2 text-xs text-slate-400">
+            <div className="mt-1.5 text-xs text-[var(--atlas-text-secondary)]">
               {approvalSummary.next_expires_at ? (
                 <span
                   title={`Soonest expiry: ${formatDateTime(approvalSummary.next_expires_at)}`}
@@ -140,99 +103,50 @@ export function SummaryCards({ summary }: { summary: DashboardSummary }) {
           </Link>
         )}
 
-        {execSummary !== null && (
-          <Link
-            href="/executions"
-            className="group rounded-xl border border-slate-800 bg-slate-900/60 p-5 transition hover:border-cyan-500/40 hover:bg-slate-900"
-          >
-            <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
-              Executions (24h)
-            </p>
-            <div className="mt-2 flex items-baseline gap-2">
-              <span className="text-3xl font-semibold text-cyan-300">
-                {execSummary.active_total}
-              </span>
-              <span className="text-xs text-slate-400">active now</span>
-            </div>
-            <p className="mt-2 text-xs text-slate-400">
-              {exec24hTotal} in 24h &middot;{" "}
-              {safeCount(exec24hCounts, "completed")} ok &middot;{" "}
-              {safeCount(exec24hCounts, "failed")} failed &middot;{" "}
-              {safeCount(exec24hCounts, "denied")} denied &middot;{" "}
-              {safeCount(exec24hCounts, "timed_out")} timed out
-            </p>
-          </Link>
-        )}
-      </div>
-
-      <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-slate-100">
-            Task Lifecycle Distribution
-          </h2>
-          <span className="text-xs text-slate-400">
-            {totalTasks} total {totalTasks === 1 ? "task" : "tasks"}
-          </span>
-        </div>
-        {totalTasks === 0 ? (
-          <p className="mt-3 text-xs text-slate-400">
-            No tasks recorded yet. Status counts will populate as tasks progress.
+        <Link
+          href="/tasks?status=completed"
+          className="group flex flex-col justify-between p-4 transition hover:bg-[var(--atlas-bg-elevated)]/60 sm:border-r sm:border-[var(--atlas-border-subtle)] sm:p-5"
+        >
+          <p className="font-mono text-[11px] font-medium uppercase tracking-wider text-[var(--atlas-text-muted)]">
+            Completed
           </p>
-        ) : (
-          <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-            {allTaskStatusKeys.map((status) => {
-              const count = safeCount(taskCounts, status);
-              return (
-                <div
-                  key={status}
-                  className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 ${
-                    count > 0
-                      ? "border-slate-700 bg-slate-900/90"
-                      : "border-slate-800/70 bg-slate-950/40 opacity-65"
-                  }`}
-                >
-                  <StatusBadge status={status} domain="task" />
-                  <span className="font-mono text-xs font-semibold text-slate-100">
-                    {count}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        )}
+          <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-[var(--atlas-status-ok)] sm:text-3xl">
+            {completedTasks}
+          </p>
+          <p className="mt-1.5 text-xs text-[var(--atlas-text-secondary)]">
+            {cancelledExpiredTasks > 0
+              ? `${cancelledExpiredTasks} cancelled / expired`
+              : "Finished missions"}
+          </p>
+        </Link>
+
+        <Link
+          href={failedTasks > 0 ? "/tasks?status=failed" : execSummary !== null ? "/executions" : "/tasks"}
+          className="group flex flex-col justify-between p-4 transition hover:bg-[var(--atlas-bg-elevated)]/60 sm:p-5"
+        >
+          <p className="font-mono text-[11px] font-medium uppercase tracking-wider text-[var(--atlas-text-muted)]">
+            Failed
+          </p>
+          <p
+            className={`mt-2 font-mono text-2xl font-semibold tabular-nums sm:text-3xl ${
+              failedTasks > 0
+                ? "text-[var(--atlas-status-danger)]"
+                : "text-[var(--atlas-text-primary)]"
+            }`}
+          >
+            {failedTasks}
+          </p>
+          <p className="mt-1.5 text-xs text-[var(--atlas-text-secondary)]">
+            {execSummary !== null
+              ? `${execSummary.active_total} active execution${execSummary.active_total === 1 ? "" : "s"}`
+              : failedTasks > 0
+                ? "Open to retry or replan"
+                : "All missions healthy"}
+          </p>
+        </Link>
       </div>
 
-      {execSummary !== null && (
-        <div className="rounded-xl border border-slate-800 bg-slate-900/50 px-5 py-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-slate-100">
-              Executions Last 24h Distribution
-            </h2>
-            <span className="text-xs text-slate-400">
-              {exec24hTotal} {exec24hTotal === 1 ? "execution" : "executions"}
-            </span>
-          </div>
-          {exec24hNonZero.length === 0 ? (
-            <p className="mt-2 text-xs text-slate-400">
-              No executions recorded in the last 24 hours.
-            </p>
-          ) : (
-            <div className="mt-3 flex flex-wrap gap-2.5">
-              {exec24hNonZero.map(({ key, count }) => (
-                <div
-                  key={key}
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900/90 px-3 py-1.5"
-                >
-                  <StatusBadge status={key} domain="execution" />
-                  <span className="font-mono text-xs font-semibold text-slate-100">
-                    {count}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+      <TaskLifecycleBar byStatus={taskCounts} />
     </section>
   );
 }

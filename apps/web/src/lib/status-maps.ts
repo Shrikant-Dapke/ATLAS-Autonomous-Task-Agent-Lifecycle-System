@@ -179,11 +179,35 @@ export function isHighOrCriticalRisk(riskClass: string): boolean {
   return riskClass === "high" || riskClass === "critical";
 }
 
+export const ACTIVE_PULSE_STATUSES = new Set<string>([
+  "understanding",
+  "planning",
+  "running",
+  "replanning",
+  "verifying",
+  "evaluating",
+  "queued",
+]);
+
 export const TONE_BADGE_CLASSES: Record<StatusTone, string> = {
-  neutral: "border-slate-700 bg-slate-800/80 text-slate-300",
-  info: "border-cyan-500/40 bg-cyan-500/10 text-cyan-300",
-  warning: "border-amber-500/40 bg-amber-500/10 text-amber-300",
-  orange: "border-orange-500/40 bg-orange-500/10 text-orange-300",
-  success: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
-  danger: "border-rose-500/40 bg-rose-500/10 text-rose-300",
+  neutral:
+    "border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-elevated)] text-[var(--atlas-text-secondary)]",
+  info: "border-[var(--atlas-accent-primary)]/35 bg-[var(--atlas-accent-primary-soft)] text-[var(--atlas-accent-primary)]",
+  warning:
+    "border-[var(--atlas-status-warn)]/40 bg-[var(--atlas-status-warn-soft)] text-[var(--atlas-status-warn)]",
+  orange:
+    "border-[var(--atlas-status-high)]/40 bg-[var(--atlas-status-high-soft)] text-[var(--atlas-status-high)]",
+  success:
+    "border-[var(--atlas-status-ok)]/35 bg-[var(--atlas-status-ok-soft)] text-[var(--atlas-status-ok)]",
+  danger:
+    "border-[var(--atlas-status-danger)]/40 bg-[var(--atlas-status-danger-soft)] text-[var(--atlas-status-danger)]",
+};
+
+export const TONE_DOT_CLASSES: Record<StatusTone, string> = {
+  neutral: "bg-[var(--atlas-text-muted)]",
+  info: "bg-[var(--atlas-accent-primary)]",
+  warning: "bg-[var(--atlas-status-warn)]",
+  orange: "bg-[var(--atlas-status-high)]",
+  success: "bg-[var(--atlas-status-ok)]",
+  danger: "bg-[var(--atlas-status-danger)]",
 };
