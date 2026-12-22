@@ -625,13 +625,12 @@ class MemoryService:
         return len(rows)
 
     @staticmethod
-    async def purge_user_m6_data(
+    async def delete_user_m6_rows(
         db: AsyncSession,
         *,
         user_id: uuid.UUID,
-        knowledge_dir: str | Path,
-    ) -> int:
-        """GDPR hard-delete of all user-owned M6 rows and contained knowledge disk files."""
+    ) -> list[str]:
+        """GDPR DB-only delete returning contained knowledge storage keys for post-commit unlink."""
         doc_keys = list(
             (
                 await db.scalars(
@@ -652,7 +651,15 @@ class MemoryService:
             Conversation,
         ):
             await db.execute(sa.delete(model).where(model.user_id == user_id))
+        return doc_keys
 
+    @staticmethod
+    def unlink_user_knowledge_files(
+        *,
+        doc_keys: list[str],
+        knowledge_dir: str | Path,
+    ) -> int:
+        """Delete contained knowledge files strictly after DB commit (rollback-safe)."""
         base_dir = Path(knowledge_dir).resolve()
         removed_files = 0
         for key in doc_keys:
@@ -664,3 +671,17 @@ class MemoryService:
             except OSError as exc:
                 logger.warning("gdpr_knowledge_file_unlink_failed", error=type(exc).__name__)
         return removed_files
+
+    @staticmethod
+    async def purge_user_m6_data(
+        db: AsyncSession,
+        *,
+        user_id: uuid.UUID,
+        knowledge_dir: str | Path,
+    ) -> int:
+        """GDPR helper deleting M6 rows and unlinking files (prefer post-commit split)."""
+        doc_keys = await MemoryService.delete_user_m6_rows(db, user_id=user_id)
+        return MemoryService.unlink_user_knowledge_files(
+            doc_keys=doc_keys,
+            knowledge_dir=knowledge_dir,
+        )

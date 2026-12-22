@@ -11,6 +11,7 @@ from atlas.core.logging import configure_logging, get_logger
 from atlas.db.redis import close_redis, init_redis
 from atlas.db.session import close_db, init_db
 from atlas.execution.artifacts import ArtifactStore
+from atlas.knowledge.storage import KnowledgeStorage
 from atlas.providers.registry import create_default_provider_registry
 from atlas.tools.registry import ToolRegistry
 from atlas.workers.jobs import (
@@ -18,6 +19,7 @@ from atlas.workers.jobs import (
     execute_tool_job,
     expire_approvals_job,
     expire_memories_job,
+    index_knowledge_document_job,
     plan_task_job,
 )
 
@@ -50,6 +52,9 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     ctx["artifact_store"] = ArtifactStore(
         settings.artifacts_dir, max_bytes=settings.artifact_max_bytes
     )
+    ctx["knowledge_storage"] = KnowledgeStorage(
+        settings.knowledge_dir, max_bytes=settings.knowledge_max_bytes
+    )
     logger.info("arq_worker_started", env=settings.app_env)
 
 
@@ -74,6 +79,7 @@ class WorkerSettings:
         execute_tool_job,
         expire_approvals_job,
         expire_memories_job,
+        index_knowledge_document_job,
         plan_task_job,
         advance_task_job,
     ]

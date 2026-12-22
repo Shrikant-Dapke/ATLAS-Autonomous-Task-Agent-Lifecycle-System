@@ -23,6 +23,8 @@ from atlas.db.session import get_db_session
 from atlas.email.base import EmailProvider
 from atlas.email.factory import create_email_provider
 from atlas.execution.artifacts import ArtifactStore
+from atlas.knowledge.service import EnqueueKnowledgeIndexFn
+from atlas.knowledge.storage import KnowledgeStorage
 from atlas.providers.registry import ProviderRegistry, create_default_provider_registry
 from atlas.rbac.service import RBACService
 from atlas.tools.registry import ToolRegistry
@@ -322,5 +324,32 @@ def get_execution_enqueue_fn(
             message="ARQ execution queue is not connected.",
             status_code=503,
         )
+
+    return _enqueue
+
+
+def get_knowledge_storage(
+    request: Request, settings: Settings = Depends(get_app_settings)
+) -> KnowledgeStorage:
+    store = getattr(request.app.state, "knowledge_storage", None)
+    if store is None:
+        store = KnowledgeStorage(settings.knowledge_dir, max_bytes=settings.knowledge_max_bytes)
+        request.app.state.knowledge_storage = store
+    return store
+
+
+def get_knowledge_enqueue_fn(
+    request: Request,
+) -> EnqueueKnowledgeIndexFn | None:
+    custom = getattr(request.app.state, "enqueue_knowledge_index", None)
+    if custom is not None:
+        return custom  # type: ignore[return-value]
+    arq_pool = getattr(request.app.state, "arq_pool", None)
+    if arq_pool is None:
+        # Returning None enables bounded inline indexing fallback in KnowledgeService.
+        return None
+
+    async def _enqueue(document_id: uuid.UUID) -> None:
+        await arq_pool.enqueue_job("index_knowledge_document_job", str(document_id))
 
     return _enqueue

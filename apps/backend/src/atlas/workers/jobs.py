@@ -18,6 +18,8 @@ from atlas.db.redis import get_redis_client
 from atlas.db.session import get_session_factory
 from atlas.execution.artifacts import ArtifactStore
 from atlas.execution.service import ExecutionRuntimeService
+from atlas.knowledge.service import KnowledgeService
+from atlas.knowledge.storage import KnowledgeStorage
 from atlas.memory.service import MemoryService
 from atlas.providers.registry import ProviderRegistry, create_default_provider_registry
 from atlas.rbac.service import RBACService
@@ -212,3 +214,37 @@ async def expire_memories_job(ctx: dict[str, Any]) -> dict[str, int]:
     if expired_count > 0:
         logger.info("arq_expired_stale_memories", count=expired_count)
     return {"expired_count": expired_count}
+
+
+async def index_knowledge_document_job(
+    ctx: dict[str, Any], document_id: str
+) -> dict[str, str]:
+    """Verify SHA-256, parse, chunk, and privacy-gated embed a knowledge document."""
+    settings: Settings = ctx.get("settings") or get_settings()
+    session_factory: async_sessionmaker[AsyncSession] = (
+        ctx.get("session_factory") or get_session_factory()
+    )
+    provider_registry: ProviderRegistry = (
+        ctx.get("provider_registry") or create_default_provider_registry(settings)
+    )
+    storage: KnowledgeStorage = ctx.get("knowledge_storage") or KnowledgeStorage(
+        settings.knowledge_dir, max_bytes=settings.knowledge_max_bytes
+    )
+    doc_uuid = uuid.UUID(document_id)
+    async with session_factory() as db:
+        doc = await KnowledgeService.index_document(
+            db,
+            document_id=doc_uuid,
+            settings=settings,
+            provider_registry=provider_registry,
+            storage=storage,
+        )
+    if doc is None:
+        return {"document_id": document_id, "status": "not_found"}
+    logger.info(
+        "arq_index_knowledge_finished",
+        document_id=document_id,
+        status=doc.indexing_status,
+        chunk_count=doc.chunk_count,
+    )
+    return {"document_id": document_id, "status": doc.indexing_status}

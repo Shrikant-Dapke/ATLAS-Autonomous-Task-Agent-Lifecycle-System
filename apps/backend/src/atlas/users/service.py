@@ -400,8 +400,9 @@ class UserService:
         now = datetime.now(UTC)
         revoked = await self._revoke_all_user_sessions(user.id, "account_deleted")
 
+        pending_knowledge_keys: list[str] = []
         if payload.immediate:
-            await self._anonymize_deleted_user(user, now)
+            pending_knowledge_keys = await self._anonymize_deleted_user(user, now)
             audit_action = "user.account_deleted"
             event_type = "account_deleted"
             summary = "Your ATLAS account was permanently deleted and anonymized."
@@ -440,13 +441,21 @@ class UserService:
         )
         await self._db.commit()
 
+        if pending_knowledge_keys:
+            from atlas.memory.service import MemoryService
+
+            MemoryService.unlink_user_knowledge_files(
+                doc_keys=pending_knowledge_keys,
+                knowledge_dir=self._settings.knowledge_dir,
+            )
+
         await self._send_email_best_effort(
             build_security_alert_email(original_email, summary),
             context=f"user.{event_type}_alert",
         )
         return result_status
 
-    async def _anonymize_deleted_user(self, user: User, now: datetime) -> None:
+    async def _anonymize_deleted_user(self, user: User, now: datetime) -> list[str]:
         user.email = f"deleted-{user.id}@deleted.atlas.local"
         user.email_verified = False
         user.email_verified_at = None
@@ -470,14 +479,10 @@ class UserService:
         ):
             await self._db.execute(sa.delete(model).where(model.user_id == user.id))
 
-        # GDPR purge for M6 data (user row is anonymized in-place; CASCADE does not fire).
+        # GDPR DB delete for M6 data; disk unlink happens post-commit (rollback-safe).
         from atlas.memory.service import MemoryService
 
-        await MemoryService.purge_user_m6_data(
-            self._db,
-            user_id=user.id,
-            knowledge_dir=self._settings.knowledge_dir,
-        )
+        return await MemoryService.delete_user_m6_rows(self._db, user_id=user.id)
 
     # -----------------------------------------------------------------------
     # Administrative Operations
@@ -808,7 +813,7 @@ class UserService:
 
         now = datetime.now(UTC)
         revoked = await self._revoke_all_user_sessions(target.id, "deleted_by_admin")
-        await self._anonymize_deleted_user(target, now)
+        pending_knowledge_keys = await self._anonymize_deleted_user(target, now)
 
         await AuditService.record(
             self._db,
@@ -830,6 +835,14 @@ class UserService:
             metadata={"actor_id": str(actor.user.id), "revoked_sessions": revoked},
         )
         await self._db.commit()
+
+        if pending_knowledge_keys:
+            from atlas.memory.service import MemoryService
+
+            MemoryService.unlink_user_knowledge_files(
+                doc_keys=pending_knowledge_keys,
+                knowledge_dir=self._settings.knowledge_dir,
+            )
 
     async def admin_list_roles(self) -> list[RoleSummaryResponse]:
         pairs = await RBACService.list_roles_with_permissions(self._db)

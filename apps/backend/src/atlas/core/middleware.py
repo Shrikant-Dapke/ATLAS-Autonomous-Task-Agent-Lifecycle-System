@@ -26,6 +26,8 @@ _NO_STORE_PREFIXES = (
     "/api/v1/bridge",
     "/api/v1/tasks",
     "/api/v1/agents",
+    "/api/v1/memories",
+    "/api/v1/knowledge",
 )
 
 
