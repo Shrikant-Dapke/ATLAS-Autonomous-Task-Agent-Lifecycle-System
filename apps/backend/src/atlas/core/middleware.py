@@ -28,6 +28,7 @@ _NO_STORE_PREFIXES = (
     "/api/v1/agents",
     "/api/v1/memories",
     "/api/v1/knowledge",
+    "/api/v1/conversations",
 )
 
 

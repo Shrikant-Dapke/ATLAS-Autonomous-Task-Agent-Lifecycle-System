@@ -70,6 +70,7 @@ async def create_task(
 async def list_tasks(
     status_filter: str | None = Query(default=None, alias="status", max_length=32),
     user_id: uuid.UUID | None = Query(default=None),
+    conversation_id: uuid.UUID | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     auth: AuthContext = Depends(require_permissions(PermissionCode.TASKS_READ_OWN)),
@@ -80,6 +81,7 @@ async def list_tasks(
         auth=auth,
         status=status_filter,
         user_id=user_id,
+        conversation_id=conversation_id,
         limit=limit,
         offset=offset,
     )

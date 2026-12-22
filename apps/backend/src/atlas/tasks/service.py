@@ -22,6 +22,7 @@ from atlas.audit.service import AuditService
 from atlas.auth.models import User
 from atlas.bridge.manager import BridgeConnectionManager
 from atlas.bridge.models import Device, UserWorkspace
+from atlas.conversations.models import Conversation
 from atlas.core.config import Settings
 from atlas.core.errors import (
     AtlasError,
@@ -395,6 +396,25 @@ class TaskOrchestratorService:
                     )
                 return existing
 
+        # Validate optional conversation ownership and status upfront.
+        if payload.conversation_id is not None:
+            conv = await db.scalar(
+                sa.select(Conversation).where(
+                    Conversation.id == payload.conversation_id,
+                    Conversation.user_id == owner_id,
+                )
+            )
+            if conv is None:
+                raise NotFoundError(
+                    message="Conversation not found.",
+                    code="CONVERSATION_NOT_FOUND",
+                )
+            if conv.status == "archived":
+                raise ConflictError(
+                    message="Cannot link a new task to an archived conversation.",
+                    code="CONVERSATION_ARCHIVED",
+                )
+
         # Validate device/workspace ownership and optional allowed_agent_ids upfront.
         await _resolve_task_device_workspace(
             db, user_id=owner_id, preferences=payload.execution_preferences
@@ -476,6 +496,7 @@ class TaskOrchestratorService:
         auth: AuthContext,
         status: str | None = None,
         user_id: uuid.UUID | None = None,
+        conversation_id: uuid.UUID | None = None,
         limit: int = 20,
         offset: int = 0,
     ) -> tuple[list[Task], int]:
@@ -489,6 +510,8 @@ class TaskOrchestratorService:
             filters.append(Task.user_id == target_user_id)
         if status is not None:
             filters.append(Task.status == status)
+        if conversation_id is not None:
+            filters.append(Task.conversation_id == conversation_id)
 
         total = int(await db.scalar(sa.select(sa.func.count(Task.id)).where(*filters)) or 0)
         rows = list(
