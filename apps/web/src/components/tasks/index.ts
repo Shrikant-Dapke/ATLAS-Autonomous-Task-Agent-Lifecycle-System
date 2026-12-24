@@ -5,6 +5,7 @@ export { MissionDagCanvas } from "./MissionDagCanvas";
 export { MissionLifecycleStepper } from "./MissionLifecycleStepper";
 export { MissionNodeInspector } from "./MissionNodeInspector";
 export { PlanPreview } from "./PlanPreview";
+export { RetrievedContextPanel } from "./RetrievedContextPanel";
 export { StepDependencyView } from "./StepDependencyView";
 export { StepList } from "./StepList";
 export { TaskBuilderForm } from "./TaskBuilderForm";

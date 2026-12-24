@@ -868,4 +868,244 @@ export type TaskStreamServerFrame =
       message: string;
     };
 
+// =============================================================================
+// Milestone 6 — Memory Engine, Knowledge Pipeline & Task Context Provenance
+// =============================================================================
+
+export type MemoryType =
+  | "conversational"
+  | "preference"
+  | "episodic"
+  | "semantic"
+  | "procedural"
+  | "knowledge";
+export type MemoryStatus = "active" | "proposed" | "rejected" | "archived" | "expired";
+export type MemoryTrustLevel = "verified" | "system_recorded" | "inferred";
+export type MemorySourceType =
+  | "user"
+  | "task"
+  | "conversation"
+  | "document"
+  | "agent_extraction";
+export type EmbeddingStatus = "pending" | "ready" | "skipped_policy" | "failed";
+export type RetrievalMode = "hybrid" | "lexical_only";
+
+export interface MemoryItem {
+  id: string;
+  memory_type: MemoryType;
+  status: MemoryStatus;
+  trust_level: MemoryTrustLevel;
+  data_classification: DataClassification | string;
+  title: string | null;
+  content: string;
+  content_hash: string;
+  tags: string[];
+  metadata: Record<string, unknown>;
+  source_type: MemorySourceType;
+  source_task_id: string | null;
+  source_conversation_id: string | null;
+  source_document_id: string | null;
+  confidence: number;
+  has_embedding: boolean;
+  embedding_provider: string | null;
+  embedding_model: string | null;
+  embedding_dimensions: number | null;
+  embedding_status: EmbeddingStatus;
+  expires_at: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateMemoryRequest {
+  memory_type: MemoryType;
+  title?: string | null;
+  content: string;
+  data_classification?: DataClassification;
+  tags?: string[];
+  expires_at?: string | null;
+  source_conversation_id?: string | null;
+  metadata?: Record<string, unknown>;
+}
+
+export interface UpdateMemoryRequest {
+  title?: string | null;
+  content?: string | null;
+  tags?: string[] | null;
+  data_classification?: DataClassification | null;
+  status?: "active" | "archived" | null;
+  expires_at?: string | null;
+  clear_expires_at?: boolean;
+}
+
+export interface PaginatedMemoriesResponse {
+  items: MemoryItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface MemorySearchRequest {
+  query: string;
+  memory_types?: MemoryType[] | null;
+  data_classifications?: DataClassification[] | null;
+  source_conversation_id?: string | null;
+  include_knowledge?: boolean;
+  limit?: number;
+}
+
+export interface MemorySearchHit {
+  source_kind: "memory" | "knowledge_chunk";
+  id: string;
+  document_id: string | null;
+  title: string | null;
+  excerpt: string;
+  memory_type: MemoryType | null;
+  trust_level: MemoryTrustLevel | null;
+  data_classification: DataClassification | string;
+  source_type: string | null;
+  source_task_id: string | null;
+  source_conversation_id: string | null;
+  vector_score: number | null;
+  lexical_score: number | null;
+  rrf_score: number;
+  retrieval_mode: RetrievalMode;
+  created_at: string;
+}
+
+export interface MemorySearchResponse {
+  query: string;
+  retrieval_mode: RetrievalMode;
+  embedding_status: EmbeddingStatus;
+  hits: MemorySearchHit[];
+  total: number;
+}
+
+export interface DeleteMemoryResponse {
+  status: "deleted";
+  id: string;
+}
+
+export type KnowledgeSourceType = "upload" | "text" | "execution_artifact";
+export type IndexingStatus =
+  | "pending"
+  | "indexing"
+  | "ready"
+  | "ready_lexical_only"
+  | "failed";
+
+export interface KnowledgeDocumentItem {
+  id: string;
+  title: string;
+  filename: string;
+  media_type: string;
+  source_type: KnowledgeSourceType;
+  source_artifact_id: string | null;
+  data_classification: DataClassification | string;
+  sha256: string;
+  size_bytes: number;
+  indexing_status: IndexingStatus;
+  chunk_count: number;
+  error_message: string | null;
+  tags: string[];
+  metadata: Record<string, unknown>;
+  indexed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateKnowledgeTextRequest {
+  title: string;
+  filename?: string;
+  content: string;
+  media_type?: string | null;
+  data_classification?: DataClassification;
+  tags?: string[];
+  metadata?: Record<string, unknown>;
+}
+
+export interface CreateKnowledgeFromArtifactRequest {
+  title?: string | null;
+  data_classification?: DataClassification;
+  tags?: string[];
+}
+
+export interface UpdateKnowledgeDocumentRequest {
+  title?: string | null;
+  tags?: string[] | null;
+  data_classification?: DataClassification | null;
+}
+
+export interface PaginatedKnowledgeDocumentsResponse {
+  items: KnowledgeDocumentItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface DocumentChunkItem {
+  id: string;
+  document_id: string;
+  chunk_index: number;
+  content: string;
+  char_count: number;
+  sha256: string;
+  data_classification: DataClassification | string;
+  metadata: Record<string, unknown>;
+  has_embedding: boolean;
+  embedding_provider: string | null;
+  embedding_model: string | null;
+  embedding_dimensions: number | null;
+  embedding_status: EmbeddingStatus;
+  created_at: string;
+}
+
+export interface PaginatedDocumentChunksResponse {
+  items: DocumentChunkItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface DeleteKnowledgeDocumentResponse {
+  status: "deleted";
+  id: string;
+}
+
+export interface TaskMemoryRetrievalItem {
+  id: string;
+  task_id: string;
+  plan_id: string | null;
+  source_kind: "memory" | "knowledge_chunk";
+  memory_id: string | null;
+  document_id: string | null;
+  chunk_id: string | null;
+  retrieval_mode: RetrievalMode;
+  score: number;
+  excerpt: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface TaskContextResponse {
+  task_id: string;
+  plan_id: string | null;
+  degraded: boolean;
+  items: TaskMemoryRetrievalItem[];
+  total: number;
+}
+
+export interface ExtractTaskMemoriesRequest {
+  provider?: string | null;
+  mode?: "auto" | "inline" | "async";
+}
+
+export interface ExtractTaskMemoriesResponse {
+  task_id: string;
+  status: "queued" | "completed" | "skipped_policy";
+  created_count: number;
+  memories: MemoryItem[];
+}
+
+
 

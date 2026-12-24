@@ -14,6 +14,7 @@ import type { AutonomyLevel } from "@atlas/shared-types";
 import { useToast } from "@/components/shell";
 import { AtlasApiError } from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
+import { hasPermission } from "@/lib/validation";
 
 interface AutonomyOption {
   value: AutonomyLevel;
@@ -90,11 +91,13 @@ export function GoalLauncher({
   onMissionCreated?: () => void;
 }) {
   const router = useRouter();
-  const { api, accessToken, authedRequest, isBootstrapping } = useAuth();
+  const { api, accessToken, profile, authedRequest, isBootstrapping } = useAuth();
   const { pushToast } = useToast();
+  const canReadMemories = hasPermission(profile?.permissions, "memories:read:own");
 
   const [objective, setObjective] = useState("");
   const [autonomy, setAutonomy] = useState<AutonomyLevel>("assisted");
+  const [useMemory, setUseMemory] = useState(false);
   const [phase, setPhase] = useState<LaunchPhase>("idle");
   const [error, setError] = useState<string | null>(null);
   const [persistedTaskId, setPersistedTaskId] = useState<string | null>(null);
@@ -125,15 +128,18 @@ export function GoalLauncher({
           typeof authedRequest === "function"
             ? await authedRequest((token) => api.getPreferences(token))
             : await api.getPreferences(accessToken);
-        if (
-          !cancelled &&
-          prefs &&
-          (prefs.default_autonomy_level === "supervised" ||
-            prefs.default_autonomy_level === "assisted" ||
-            prefs.default_autonomy_level === "autonomous")
-        ) {
-          setAutonomy(prefs.default_autonomy_level);
-        }
+          if (!cancelled && prefs) {
+            if (
+              prefs.default_autonomy_level === "supervised" ||
+              prefs.default_autonomy_level === "assisted" ||
+              prefs.default_autonomy_level === "autonomous"
+            ) {
+              setAutonomy(prefs.default_autonomy_level);
+            }
+            if (typeof prefs.data_sharing_opt_in === "boolean") {
+              setUseMemory(prefs.data_sharing_opt_in);
+            }
+          }
       } catch {
         // Non-fatal: keep default "assisted".
       }
@@ -173,7 +179,7 @@ export function GoalLauncher({
     setObjective(value);
     if (error) setError(null);
     const trimmed = value.trim();
-    const signature = `${trimmed}::${autonomy}`;
+    const signature = `${trimmed}::${autonomy}::${useMemory}`;
     if (submissionRef.current && submissionRef.current.signature !== signature) {
       submissionRef.current = null;
       setPersistedTaskId(null);
@@ -184,7 +190,19 @@ export function GoalLauncher({
     setAutonomy(next);
     if (error) setError(null);
     const trimmed = objective.trim();
-    const signature = `${trimmed}::${next}`;
+    const signature = `${trimmed}::${next}::${useMemory}`;
+    if (submissionRef.current && submissionRef.current.signature !== signature) {
+      submissionRef.current = null;
+      setPersistedTaskId(null);
+    }
+  };
+
+  const handleMemoryToggle = () => {
+    const next = !useMemory;
+    setUseMemory(next);
+    if (error) setError(null);
+    const trimmed = objective.trim();
+    const signature = `${trimmed}::${autonomy}::${next}`;
     if (submissionRef.current && submissionRef.current.signature !== signature) {
       submissionRef.current = null;
       setPersistedTaskId(null);
@@ -208,7 +226,7 @@ export function GoalLauncher({
     inFlightRef.current = true;
     setError(null);
 
-    const signature = `${trimmed}::${autonomy}`;
+    const signature = `${trimmed}::${autonomy}::${useMemory}`;
     if (!submissionRef.current || submissionRef.current.signature !== signature) {
       submissionRef.current = {
         signature,
@@ -229,6 +247,9 @@ export function GoalLauncher({
             autonomy_level: autonomy,
             data_classification: "internal",
             idempotency_key: entry.idempotencyKey,
+            ...(canReadMemories
+              ? { execution_preferences: { memory_enabled: useMemory } }
+              : {}),
           }),
         );
         entry.createdTaskId = created.id;
@@ -301,11 +322,13 @@ export function GoalLauncher({
     autonomy,
     canCreateTask,
     canPlanTask,
+    canReadMemories,
     objective,
     onMissionCreated,
     pushToast,
     router,
     runAuthed,
+    useMemory,
   ]);
 
   const handleSubmit = (event: FormEvent) => {
@@ -519,6 +542,39 @@ export function GoalLauncher({
               </span>
             )}
           </div>
+
+          {canReadMemories && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--atlas-border-subtle)] pt-2.5">
+              <div>
+                <p className="text-xs font-medium text-[var(--atlas-text-primary)]">
+                  Use Memory &amp; Knowledge Context
+                </p>
+                <p className="text-[11px] text-[var(--atlas-text-muted)]">
+                  Explicit opt-in: retrieves approved memories and indexed documents matching agent policy.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={useMemory}
+                aria-label="Use Memory and Knowledge Context"
+                disabled={isBusy}
+                onClick={handleMemoryToggle}
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition disabled:opacity-50 ${
+                  useMemory
+                    ? "border-[var(--atlas-accent-primary)] bg-[var(--atlas-accent-primary)]"
+                    : "border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)]"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition ${
+                    useMemory ? "translate-x-4" : "translate-x-0.5"
+                  }`}
+                />
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Error & Recovery Feedback */}

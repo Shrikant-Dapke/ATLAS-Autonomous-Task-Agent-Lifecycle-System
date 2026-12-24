@@ -102,6 +102,7 @@ export function TaskBuilderForm({
   const canReadTools = hasPermission(permissions, "tools:read");
   const canReadDevices = hasPermission(permissions, "devices:manage:own");
   const canReadWorkspaces = hasPermission(permissions, "workspaces:manage:own");
+  const canReadMemories = hasPermission(permissions, "memories:read:own");
   const canExecute = hasPermission(permissions, "tools:execute");
 
   // Catalog state (best-effort)
@@ -120,6 +121,7 @@ export function TaskBuilderForm({
   const [dataClassification, setDataClassification] =
     useState<DataClassification>("internal");
   const [localOnly, setLocalOnly] = useState(false);
+  const [useMemory, setUseMemory] = useState(false);
   const [selectedDeviceId, setSelectedDeviceId] = useState("");
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState("");
   const [maxRetries, setMaxRetries] = useState<string>("");
@@ -190,6 +192,9 @@ export function TaskBuilderForm({
         if (prefs.default_execution_location === "local") {
           setLocalOnly(true);
           setAdvancedOpen(true);
+        }
+        if (typeof prefs.data_sharing_opt_in === "boolean") {
+          setUseMemory(prefs.data_sharing_opt_in);
         }
       })
       .catch(() => {
@@ -517,6 +522,9 @@ export function TaskBuilderForm({
     if (allowedAgentIds.length > 0) {
       executionPreferences.allowed_agent_ids = allowedAgentIds;
     }
+    if (canReadMemories) {
+      executionPreferences.memory_enabled = useMemory;
+    }
 
     submittingRef.current = true;
     setValidationError(null);
@@ -841,6 +849,43 @@ export function TaskBuilderForm({
             </label>
           </div>
         </div>
+
+        {/* Section 2b: Memory Context (Explicit Opt-In) */}
+        {canReadMemories && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--atlas-border-subtle)] bg-[var(--atlas-bg-elevated)]/35 px-4 py-3">
+            <div>
+              <p className="text-xs font-semibold text-[var(--atlas-text-primary)]">
+                Use Memory &amp; Knowledge Context
+              </p>
+              <p className="text-[11px] text-[var(--atlas-text-secondary)]">
+                Explicit opt-in: injects approved memories and indexed knowledge chunks allowed by agent policy.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={useMemory}
+              aria-label="Use Memory and Knowledge Context"
+              disabled={isBusy}
+              onClick={() => {
+                markFieldEdited();
+                setUseMemory((prev) => !prev);
+              }}
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition disabled:opacity-50 ${
+                useMemory
+                  ? "border-[var(--atlas-accent-primary)] bg-[var(--atlas-accent-primary)]"
+                  : "border-[var(--atlas-border-strong)] bg-[var(--atlas-bg-canvas)]"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition ${
+                  useMemory ? "translate-x-4" : "translate-x-0.5"
+                }`}
+              />
+            </button>
+          </div>
+        )}
 
         {/* Section 3: Agent Scope */}
         {agents.length > 0 && (

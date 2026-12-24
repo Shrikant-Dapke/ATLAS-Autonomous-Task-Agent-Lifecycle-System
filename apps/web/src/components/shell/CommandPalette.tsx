@@ -44,6 +44,9 @@ export function CommandPalette({
   const canViewApprovals = hasPermission(permissions, "approvals:read:own");
   const canViewExecutions = hasPermission(permissions, "executions:read:own");
   const canViewAgents = hasPermission(permissions, "agents:read");
+  const canViewMemory =
+    hasPermission(permissions, "memories:read:own") ||
+    hasPermission(permissions, "knowledge:read:own");
   const canAccessAdmin = hasPermission(permissions, "users:list");
 
   // Global Ctrl+K / Cmd+K shortcut.
@@ -179,6 +182,18 @@ export function CommandPalette({
                   description: "Inspect built-in and custom agents, tools, and versions",
                   keywords: "agents catalog registry tools versions",
                   run: () => go("/agents"),
+                },
+              ]
+            : []),
+          ...(canViewMemory
+            ? [
+                {
+                  id: "nav-memory",
+                  section: "Navigation" as const,
+                  label: "Memory & Knowledge",
+                  description: "Manage memories, review queue, hybrid search, and documents",
+                  keywords: "memory knowledge documents search rag proposed chunks",
+                  run: () => go("/memory"),
                 },
               ]
             : []),

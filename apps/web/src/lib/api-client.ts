@@ -15,24 +15,43 @@ import type {
   CreateAgentRequest,
   CreateAgentVersionRequest,
   CreateDynamicAgentRequest,
+  CreateKnowledgeFromArtifactRequest,
+  CreateKnowledgeTextRequest,
+  CreateMemoryRequest,
   CreateTaskRequest,
   DashboardSummary,
+  DataClassification,
   DeactivateAccountRequest,
   DeleteAccountRequest,
+  DeleteKnowledgeDocumentResponse,
+  DeleteMemoryResponse,
   DeviceItem,
   ExecutionArtifactItem,
   ExecutionDetailResponse,
   ExecutionSummary,
+  ExtractTaskMemoriesRequest,
+  ExtractTaskMemoriesResponse,
   ForgotPasswordRequest,
   HealthResponse,
+  IndexingStatus,
+  KnowledgeDocumentItem,
   LoginRequest,
+  MemoryItem,
+  MemorySearchRequest,
+  MemorySearchResponse,
+  MemoryStatus,
+  MemoryTrustLevel,
+  MemoryType,
   MessageResponse,
   OAuthIdentityInfo,
   OAuthStartResponse,
   PaginatedAdminUsers,
   PaginatedApprovalsResponse,
   PaginatedAuditLogs,
+  PaginatedDocumentChunksResponse,
   PaginatedExecutionsResponse,
+  PaginatedKnowledgeDocumentsResponse,
+  PaginatedMemoriesResponse,
   PaginatedSecurityEvents,
   PaginatedTasksResponse,
   PlanTaskRequest,
@@ -48,11 +67,14 @@ import type {
   RetryTaskRequest,
   RoleSummary,
   SessionInfo,
+  TaskContextResponse,
   TaskDetailResponse,
   TaskEventsListResponse,
   TaskSummary,
   ToolListResponse,
   UpdateAgentRequest,
+  UpdateKnowledgeDocumentRequest,
+  UpdateMemoryRequest,
   UpdatePreferencesRequest,
   UpdateProfileRequest,
   UpdateTaskRequest,
@@ -181,6 +203,73 @@ export class AtlasApiClient {
 
     const isAllowed = res.ok || Boolean(options.allowStatuses?.includes(res.status));
     if (!isAllowed) {
+      const envelope =
+        parsed && typeof parsed === "object" ? (parsed as Partial<ApiErrorEnvelope>) : null;
+      if (envelope?.error) {
+        throw new AtlasApiError(
+          res.status,
+          envelope.error.code,
+          envelope.error.message,
+          envelope.error.request_id,
+          envelope.error.details ?? {},
+        );
+      }
+      const fallbackMessage =
+        text && parsed === null
+          ? text.slice(0, 200)
+          : res.statusText || "Request failed";
+      throw new AtlasApiError(res.status, `HTTP_${res.status}`, fallbackMessage);
+    }
+
+    if (text && parsed === null) {
+      throw new AtlasApiError(
+        res.status,
+        "INVALID_JSON_RESPONSE",
+        "Server returned malformed JSON response.",
+      );
+    }
+
+    return parsed as T;
+  }
+
+  private async requestFormData<T>(
+    path: string,
+    options: {
+      formData: FormData;
+      accessToken?: string | null;
+      includeCsrf?: boolean;
+    },
+  ): Promise<T> {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+    };
+    if (options.accessToken) {
+      headers.Authorization = `Bearer ${options.accessToken}`;
+    }
+    if (options.includeCsrf) {
+      Object.assign(headers, this.getCsrfHeader());
+    }
+
+    // Never set Content-Type for FormData so fetch injects the multipart boundary.
+    const fetchImpl = this.fetchFn;
+    const res = await fetchImpl(`${this.baseUrl}${path}`, {
+      method: "POST",
+      headers,
+      body: options.formData,
+      credentials: "include",
+    });
+
+    const text = await res.text();
+    let parsed: unknown = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as unknown;
+      } catch {
+        parsed = null;
+      }
+    }
+
+    if (!res.ok) {
       const envelope =
         parsed && typeof parsed === "object" ? (parsed as Partial<ApiErrorEnvelope>) : null;
       if (envelope?.error) {
@@ -964,5 +1053,288 @@ export class AtlasApiClient {
       accessToken,
       body: payload,
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Milestone 6 — Memories, Knowledge Documents & Task Context Provenance
+  // ---------------------------------------------------------------------------
+
+  listMemories(
+    accessToken: string,
+    params: {
+      memory_type?: MemoryType;
+      status?: MemoryStatus;
+      trust_level?: MemoryTrustLevel;
+      data_classification?: DataClassification;
+      source_task_id?: string;
+      source_conversation_id?: string;
+      q?: string;
+      limit?: number;
+      offset?: number;
+    } = {},
+  ): Promise<PaginatedMemoriesResponse> {
+    const qs = new URLSearchParams();
+    if (params.memory_type) qs.set("memory_type", params.memory_type);
+    if (params.status) qs.set("status", params.status);
+    if (params.trust_level) qs.set("trust_level", params.trust_level);
+    if (params.data_classification) {
+      qs.set("data_classification", params.data_classification);
+    }
+    if (params.source_task_id) qs.set("source_task_id", params.source_task_id);
+    if (params.source_conversation_id) {
+      qs.set("source_conversation_id", params.source_conversation_id);
+    }
+    if (params.q?.trim()) qs.set("q", params.q.trim());
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request<PaginatedMemoriesResponse>(`/memories${suffix}`, { accessToken });
+  }
+
+  createMemory(accessToken: string, payload: CreateMemoryRequest): Promise<MemoryItem> {
+    return this.request<MemoryItem>("/memories", {
+      method: "POST",
+      accessToken,
+      body: payload,
+      includeCsrf: true,
+    });
+  }
+
+  getMemory(accessToken: string, memoryId: string): Promise<MemoryItem> {
+    return this.request<MemoryItem>(`/memories/${encodeURIComponent(memoryId)}`, {
+      accessToken,
+    });
+  }
+
+  updateMemory(
+    accessToken: string,
+    memoryId: string,
+    payload: UpdateMemoryRequest,
+  ): Promise<MemoryItem> {
+    return this.request<MemoryItem>(`/memories/${encodeURIComponent(memoryId)}`, {
+      method: "PATCH",
+      accessToken,
+      body: payload,
+      includeCsrf: true,
+    });
+  }
+
+  deleteMemory(accessToken: string, memoryId: string): Promise<DeleteMemoryResponse> {
+    return this.request<DeleteMemoryResponse>(`/memories/${encodeURIComponent(memoryId)}`, {
+      method: "DELETE",
+      accessToken,
+      includeCsrf: true,
+    });
+  }
+
+  approveMemory(accessToken: string, memoryId: string): Promise<MemoryItem> {
+    return this.request<MemoryItem>(
+      `/memories/${encodeURIComponent(memoryId)}/approve`,
+      {
+        method: "POST",
+        accessToken,
+        includeCsrf: true,
+      },
+    );
+  }
+
+  rejectMemory(accessToken: string, memoryId: string): Promise<MemoryItem> {
+    return this.request<MemoryItem>(
+      `/memories/${encodeURIComponent(memoryId)}/reject`,
+      {
+        method: "POST",
+        accessToken,
+        includeCsrf: true,
+      },
+    );
+  }
+
+  searchMemories(
+    accessToken: string,
+    payload: MemorySearchRequest,
+  ): Promise<MemorySearchResponse> {
+    return this.request<MemorySearchResponse>("/memories/search", {
+      method: "POST",
+      accessToken,
+      body: payload,
+      includeCsrf: true,
+    });
+  }
+
+  listKnowledgeDocuments(
+    accessToken: string,
+    params: {
+      indexing_status?: IndexingStatus;
+      data_classification?: DataClassification;
+      q?: string;
+      limit?: number;
+      offset?: number;
+    } = {},
+  ): Promise<PaginatedKnowledgeDocumentsResponse> {
+    const qs = new URLSearchParams();
+    if (params.indexing_status) qs.set("indexing_status", params.indexing_status);
+    if (params.data_classification) {
+      qs.set("data_classification", params.data_classification);
+    }
+    if (params.q?.trim()) qs.set("q", params.q.trim());
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request<PaginatedKnowledgeDocumentsResponse>(
+      `/knowledge/documents${suffix}`,
+      { accessToken },
+    );
+  }
+
+  createKnowledgeTextDocument(
+    accessToken: string,
+    payload: CreateKnowledgeTextRequest,
+  ): Promise<KnowledgeDocumentItem> {
+    return this.request<KnowledgeDocumentItem>("/knowledge/documents", {
+      method: "POST",
+      accessToken,
+      body: payload,
+      includeCsrf: true,
+    });
+  }
+
+  uploadKnowledgeDocument(
+    accessToken: string,
+    payload: {
+      file: File;
+      title?: string;
+      data_classification?: DataClassification;
+      tags?: string[];
+    },
+  ): Promise<KnowledgeDocumentItem> {
+    const formData = new FormData();
+    formData.append("file", payload.file);
+    if (payload.title?.trim()) formData.append("title", payload.title.trim());
+    if (payload.data_classification) {
+      formData.append("data_classification", payload.data_classification);
+    }
+    if (payload.tags && payload.tags.length > 0) {
+      formData.append("tags", payload.tags.join(","));
+    }
+    return this.requestFormData<KnowledgeDocumentItem>("/knowledge/documents/upload", {
+      formData,
+      accessToken,
+      includeCsrf: true,
+    });
+  }
+
+  ingestKnowledgeFromArtifact(
+    accessToken: string,
+    artifactId: string,
+    payload: CreateKnowledgeFromArtifactRequest = {},
+  ): Promise<KnowledgeDocumentItem> {
+    return this.request<KnowledgeDocumentItem>(
+      `/knowledge/documents/from-artifact/${encodeURIComponent(artifactId)}`,
+      {
+        method: "POST",
+        accessToken,
+        body: payload,
+        includeCsrf: true,
+      },
+    );
+  }
+
+  getKnowledgeDocument(
+    accessToken: string,
+    documentId: string,
+  ): Promise<KnowledgeDocumentItem> {
+    return this.request<KnowledgeDocumentItem>(
+      `/knowledge/documents/${encodeURIComponent(documentId)}`,
+      { accessToken },
+    );
+  }
+
+  updateKnowledgeDocument(
+    accessToken: string,
+    documentId: string,
+    payload: UpdateKnowledgeDocumentRequest,
+  ): Promise<KnowledgeDocumentItem> {
+    return this.request<KnowledgeDocumentItem>(
+      `/knowledge/documents/${encodeURIComponent(documentId)}`,
+      {
+        method: "PATCH",
+        accessToken,
+        body: payload,
+        includeCsrf: true,
+      },
+    );
+  }
+
+  deleteKnowledgeDocument(
+    accessToken: string,
+    documentId: string,
+  ): Promise<DeleteKnowledgeDocumentResponse> {
+    return this.request<DeleteKnowledgeDocumentResponse>(
+      `/knowledge/documents/${encodeURIComponent(documentId)}`,
+      {
+        method: "DELETE",
+        accessToken,
+        includeCsrf: true,
+      },
+    );
+  }
+
+  listKnowledgeDocumentChunks(
+    accessToken: string,
+    documentId: string,
+    params: { limit?: number; offset?: number } = {},
+  ): Promise<PaginatedDocumentChunksResponse> {
+    const qs = new URLSearchParams();
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request<PaginatedDocumentChunksResponse>(
+      `/knowledge/documents/${encodeURIComponent(documentId)}/chunks${suffix}`,
+      { accessToken },
+    );
+  }
+
+  reindexKnowledgeDocument(
+    accessToken: string,
+    documentId: string,
+  ): Promise<KnowledgeDocumentItem> {
+    return this.request<KnowledgeDocumentItem>(
+      `/knowledge/documents/${encodeURIComponent(documentId)}/reindex`,
+      {
+        method: "POST",
+        accessToken,
+        includeCsrf: true,
+      },
+    );
+  }
+
+  getTaskContext(
+    accessToken: string,
+    taskId: string,
+    params: { plan_id?: string } = {},
+  ): Promise<TaskContextResponse> {
+    const qs = new URLSearchParams();
+    if (params.plan_id) qs.set("plan_id", params.plan_id);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request<TaskContextResponse>(
+      `/tasks/${encodeURIComponent(taskId)}/context${suffix}`,
+      { accessToken },
+    );
+  }
+
+  extractTaskMemories(
+    accessToken: string,
+    taskId: string,
+    payload: ExtractTaskMemoriesRequest = {},
+  ): Promise<ExtractTaskMemoriesResponse> {
+    return this.request<ExtractTaskMemoriesResponse>(
+      `/tasks/${encodeURIComponent(taskId)}/extract-memories`,
+      {
+        method: "POST",
+        accessToken,
+        body: payload,
+        includeCsrf: true,
+      },
+    );
   }
 }

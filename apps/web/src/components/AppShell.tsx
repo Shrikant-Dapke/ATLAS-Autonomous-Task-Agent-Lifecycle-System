@@ -91,6 +91,15 @@ function IconAgents() {
   );
 }
 
+function IconMemory() {
+  return (
+    <svg {...ICON_PROPS}>
+      <path d="M12 3a5 5 0 0 0-5 5v1a3 3 0 0 0-2 5.24A4 4 0 0 0 9 21h6a4 4 0 0 0 4-6.76A3 3 0 0 0 17 9V8a5 5 0 0 0-5-5Z" />
+      <path d="M12 3v18M8 12h8" />
+    </svg>
+  );
+}
+
 function resolveSectionLabel(pathname: string, title?: string): string {
   if (title) return title;
   if (pathname === "/") return "Overview";
@@ -103,6 +112,7 @@ function resolveSectionLabel(pathname: string, title?: string): string {
   if (pathname.startsWith("/executions/")) return "Execution Detail";
   if (pathname.startsWith("/executions")) return "Execution Explorer";
   if (pathname.startsWith("/agents")) return "Agent Studio";
+  if (pathname.startsWith("/memory")) return "Memory & Knowledge";
   if (pathname.startsWith("/profile")) return "Profile";
   if (pathname.startsWith("/settings")) return "Settings";
   if (pathname.startsWith("/sessions")) return "Active Sessions";
@@ -189,6 +199,9 @@ export function AppShell({
   const canViewApprovals = hasPermission(permissions, "approvals:read:own");
   const canViewExecutions = hasPermission(permissions, "executions:read:own");
   const canViewAgents = hasPermission(permissions, "agents:read");
+  const canViewMemory =
+    hasPermission(permissions, "memories:read:own") ||
+    hasPermission(permissions, "knowledge:read:own");
   const canAccessAdmin = hasPermission(permissions, "users:list");
 
   const operationsItems = useMemo<NavItem[]>(
@@ -232,8 +245,11 @@ export function AppShell({
       ...(canViewAgents
         ? [{ href: "/agents", label: "Agents", icon: <IconAgents /> }]
         : []),
+      ...(canViewMemory
+        ? [{ href: "/memory", label: "Memory", icon: <IconMemory /> }]
+        : []),
     ],
-    [canViewAgents],
+    [canViewAgents, canViewMemory],
   );
 
   const accountLinks = useMemo(

@@ -6,6 +6,7 @@ import type {
   AgentItem,
   ApprovalItem,
   ExecutionSummary,
+  TaskContextResponse,
   TaskDetailResponse,
   TaskEventItem,
   ToolDefinitionItem,
@@ -34,6 +35,7 @@ import { InlineApprovalGate } from "./InlineApprovalGate";
 import { IntentBriefCard } from "./IntentBriefCard";
 import { MissionLifecycleStepper } from "./MissionLifecycleStepper";
 import { PlanPreview } from "./PlanPreview";
+import { RetrievedContextPanel } from "./RetrievedContextPanel";
 import { TaskControls } from "./TaskControls";
 import { TaskTimeline } from "./TaskTimeline";
 
@@ -44,6 +46,8 @@ interface TaskDetailBundle {
   pendingApprovals: ApprovalItem[];
   agents: AgentItem[];
   tools: ToolDefinitionItem[];
+  taskContext: TaskContextResponse | null;
+  contextNotice: string | null;
   secondaryNotice: string | null;
 }
 
@@ -75,6 +79,8 @@ export function TaskDetailView({
   const canReadApprovals = hasPermission(permissions, "approvals:read:own");
   const canReadAgents = hasPermission(permissions, "agents:read");
   const canReadTools = hasPermission(permissions, "tools:read");
+  const canReadMemories = hasPermission(permissions, "memories:read:own");
+  const canWriteMemories = hasPermission(permissions, "memories:write:own");
 
   const canDecideInline =
     typeof api?.approveAction === "function" &&
@@ -174,6 +180,23 @@ export function TaskDetailView({
           }
         }
 
+        let taskContext: TaskContextResponse | null = null;
+        let contextNotice: string | null = null;
+        if (
+          canReadMemories &&
+          user?.id &&
+          detail.task.user_id === user.id &&
+          typeof api?.getTaskContext === "function"
+        ) {
+          try {
+            taskContext = await api.getTaskContext(token, taskId);
+          } catch (err) {
+            if (err instanceof AtlasApiError && err.status === 401) throw err;
+            contextNotice =
+              "Retrieved memory context could not be loaded for this mission.";
+          }
+        }
+
         return {
           detail,
           events,
@@ -181,6 +204,8 @@ export function TaskDetailView({
           pendingApprovals,
           agents,
           tools,
+          taskContext,
+          contextNotice,
           secondaryNotice: notices.length > 0 ? notices.join(" ") : null,
         };
       },
@@ -191,6 +216,7 @@ export function TaskDetailView({
         canReadApprovals,
         canReadAgents,
         canReadTools,
+        canReadMemories,
       ],
       {
         enabled: Boolean(user?.id && taskId),
@@ -573,6 +599,17 @@ export function TaskDetailView({
 
           {/* 5. Structured Intelligence Brief (from task.intent_json) */}
           <IntentBriefCard intent={task.intent_json} />
+
+          {/* 5b. Retrieved Context Provenance (collapsed by default) */}
+          {isOwner && canReadMemories && (
+            <RetrievedContextPanel
+              taskId={task.id}
+              taskStatus={task.status}
+              context={data.taskContext}
+              canExtractMemories={canWriteMemories}
+              loadNotice={data.contextNotice}
+            />
+          )}
 
           {/* 6. Lifecycle & Execution Authorization Controls */}
           <TaskControls
