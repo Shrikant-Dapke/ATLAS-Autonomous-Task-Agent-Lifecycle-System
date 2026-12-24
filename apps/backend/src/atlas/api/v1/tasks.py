@@ -4,33 +4,46 @@ from __future__ import annotations
 
 import uuid
 
+import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from atlas.api.deps import (
     AuthContext,
     EnqueueExecutionFn,
+    EnqueueMemoryExtractFn,
     extract_request_metadata,
     get_app_settings,
     get_bridge_manager,
     get_execution_enqueue_fn,
+    get_memory_extract_enqueue_fn,
     get_provider_registry,
     get_tool_registry,
 )
+from atlas.auth.security import enforce_csrf_if_cookie_present
 from atlas.bridge.manager import BridgeConnectionManager
 from atlas.core.config import Settings
-from atlas.core.errors import AuthorizationError
+from atlas.core.errors import AtlasError, AuthorizationError, ConflictError, NotFoundError
 from atlas.db.redis import get_redis_client
 from atlas.db.session import get_db_session
+from atlas.memory.embedding import CLOUD_BLOCKED_CLASSIFICATIONS
+from atlas.memory.extraction import extract_proposed_memories_for_task
+from atlas.memory.service import MemoryMetadata
+from atlas.planning.intelligence import resolve_planning_provider
 from atlas.providers.registry import ProviderRegistry
 from atlas.rbac.dependencies import require_permissions
 from atlas.rbac.permissions import PermissionCode
+from atlas.tasks.enums import TaskStatus
+from atlas.tasks.models import Task
 from atlas.tasks.schemas import (
     CancelTaskRequest,
     CreateTaskRequest,
+    ExtractTaskMemoriesRequest,
+    ExtractTaskMemoriesResponse,
     PaginatedTasksResponse,
     PlanTaskRequest,
     RetryTaskRequest,
+    TaskContextResponse,
     TaskDetailResponse,
     TaskEventResponse,
     TaskEventsListResponse,
@@ -40,6 +53,7 @@ from atlas.tasks.schemas import (
     UpdateTaskRequest,
 )
 from atlas.tasks.service import TaskMetadata, TaskOrchestratorService
+from atlas.tools.enums import DataClassification
 from atlas.tools.registry import ToolRegistry
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
@@ -178,6 +192,8 @@ async def execute_task(
     tool_registry: ToolRegistry = Depends(get_tool_registry),
     bridge_manager: BridgeConnectionManager = Depends(get_bridge_manager),
     enqueue_fn: EnqueueExecutionFn = Depends(get_execution_enqueue_fn),
+    provider_registry: ProviderRegistry = Depends(get_provider_registry),
+    enqueue_extract_fn: EnqueueMemoryExtractFn | None = Depends(get_memory_extract_enqueue_fn),
 ) -> TaskDetailResponse:
     req_meta = extract_request_metadata(request, settings=settings)
     redis = getattr(request.app.state, "redis", None) or get_redis_client()
@@ -190,6 +206,8 @@ async def execute_task(
         bridge_manager=bridge_manager,
         redis=redis,
         enqueue_fn=enqueue_fn,
+        provider_registry=provider_registry,
+        enqueue_extract_fn=enqueue_extract_fn,
         metadata=TaskMetadata(ip_address=req_meta.ip_address, user_agent=req_meta.user_agent),
     )
     task, plans, steps = await TaskOrchestratorService.get_task_detail(
@@ -238,6 +256,7 @@ async def retry_task(
     tool_registry: ToolRegistry = Depends(get_tool_registry),
     bridge_manager: BridgeConnectionManager = Depends(get_bridge_manager),
     enqueue_fn: EnqueueExecutionFn = Depends(get_execution_enqueue_fn),
+    enqueue_extract_fn: EnqueueMemoryExtractFn | None = Depends(get_memory_extract_enqueue_fn),
 ) -> TaskDetailResponse:
     replan = payload.replan if payload is not None else False
     if not replan and PermissionCode.TOOLS_EXECUTE.value not in auth.permissions:
@@ -258,6 +277,7 @@ async def retry_task(
         bridge_manager=bridge_manager,
         redis=redis,
         enqueue_fn=enqueue_fn,
+        enqueue_extract_fn=enqueue_extract_fn,
         replan=replan,
         metadata=TaskMetadata(ip_address=req_meta.ip_address, user_agent=req_meta.user_agent),
     )
@@ -286,4 +306,106 @@ async def list_task_events(
         task_id=task_id,
         items=[TaskEventResponse.model_validate(e) for e in events],
         total=len(events),
+    )
+
+
+@router.get("/{task_id}/context", response_model=TaskContextResponse)
+async def get_task_context(
+    task_id: uuid.UUID,
+    plan_id: uuid.UUID | None = Query(default=None),
+    auth: AuthContext = Depends(
+        require_permissions(PermissionCode.TASKS_READ_OWN, PermissionCode.MEMORIES_READ_OWN)
+    ),
+    db: AsyncSession = Depends(get_db_session),
+) -> TaskContextResponse:
+    return await TaskOrchestratorService.get_task_context(
+        db, task_id=task_id, auth=auth, plan_id=plan_id
+    )
+
+
+@router.post("/{task_id}/extract-memories", response_model=ExtractTaskMemoriesResponse)
+async def extract_task_memories(
+    task_id: uuid.UUID,
+    request: Request,
+    payload: ExtractTaskMemoriesRequest | None = None,
+    auth: AuthContext = Depends(
+        require_permissions(PermissionCode.TASKS_READ_OWN, PermissionCode.MEMORIES_WRITE_OWN)
+    ),
+    db: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
+    provider_registry: ProviderRegistry = Depends(get_provider_registry),
+    enqueue_extract_fn: EnqueueMemoryExtractFn | None = Depends(get_memory_extract_enqueue_fn),
+) -> ExtractTaskMemoriesResponse:
+    enforce_csrf_if_cookie_present(request, settings)
+    req_body = payload or ExtractTaskMemoriesRequest()
+
+    # Validate ownership, terminal status, and cloud privacy gate before deciding inline/async.
+    task = await db.scalar(
+        sa.select(Task).where(Task.id == task_id, Task.user_id == auth.user.id)
+    )
+    if task is None:
+        raise NotFoundError(message="Task not found.", code="TASK_NOT_FOUND")
+    if task.status != TaskStatus.COMPLETED.value:
+        raise ConflictError(
+            message="Only completed tasks can extract memories.",
+            code="TASK_NOT_COMPLETED",
+        )
+
+    data_cls = DataClassification(task.data_classification)
+    if data_cls in CLOUD_BLOCKED_CLASSIFICATIONS:
+        try:
+            provider, _ = resolve_planning_provider(
+                provider_registry=provider_registry,
+                settings=settings,
+                requested_provider=req_body.provider,
+                execution_preferences=dict(task.execution_preferences_json or {}),
+                data_classification=data_cls,
+            )
+            scope = getattr(provider, "deployment_scope", "unknown")
+        except Exception:
+            scope = "blocked"
+        if scope != "local":
+            raise AuthorizationError(
+                message=(
+                    f"Task classification '{data_cls.value}' cannot be sent to a cloud "
+                    "provider for memory extraction."
+                ),
+                code="CLOUD_EXTRACTION_BLOCKED",
+            )
+
+    if req_body.mode == "async" and enqueue_extract_fn is None:
+        raise AtlasError(
+            code="QUEUE_UNAVAILABLE",
+            message="ARQ memory extraction queue is not connected.",
+            status_code=503,
+        )
+
+    use_async = req_body.mode == "async" or (
+        req_body.mode == "auto" and enqueue_extract_fn is not None and req_body.provider is None
+    )
+    if use_async and enqueue_extract_fn is not None:
+        await enqueue_extract_fn(task_id)
+        return ExtractTaskMemoriesResponse(
+            task_id=task_id,
+            status="queued",
+            created_count=0,
+            memories=[],
+        )
+
+    req_meta = extract_request_metadata(request, settings=settings)
+    ext_status, memories = await extract_proposed_memories_for_task(
+        db,
+        task_id=task_id,
+        user_id=auth.user.id,
+        settings=settings,
+        provider_registry=provider_registry,
+        provider_name=req_body.provider,
+        metadata=MemoryMetadata(ip_address=req_meta.ip_address, user_agent=req_meta.user_agent),
+        raise_on_policy_block=True,
+    )
+    return ExtractTaskMemoriesResponse(
+        task_id=task_id,
+        status=ext_status,
+        created_count=len(memories),
+        memories=memories,
     )

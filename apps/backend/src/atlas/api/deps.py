@@ -31,6 +31,7 @@ from atlas.tools.registry import ToolRegistry
 from atlas.users.service import UserService
 
 EnqueueExecutionFn = Callable[[uuid.UUID], Awaitable[None]]
+EnqueueMemoryExtractFn = Callable[[uuid.UUID], Awaitable[None]]
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -351,5 +352,21 @@ def get_knowledge_enqueue_fn(
 
     async def _enqueue(document_id: uuid.UUID) -> None:
         await arq_pool.enqueue_job("index_knowledge_document_job", str(document_id))
+
+    return _enqueue
+
+
+def get_memory_extract_enqueue_fn(
+    request: Request,
+) -> EnqueueMemoryExtractFn | None:
+    custom = getattr(request.app.state, "enqueue_memory_extract", None)
+    if custom is not None:
+        return custom  # type: ignore[return-value]
+    arq_pool = getattr(request.app.state, "arq_pool", None)
+    if arq_pool is None:
+        return None
+
+    async def _enqueue(task_id: uuid.UUID) -> None:
+        await arq_pool.enqueue_job("extract_task_memories_job", str(task_id))
 
     return _enqueue

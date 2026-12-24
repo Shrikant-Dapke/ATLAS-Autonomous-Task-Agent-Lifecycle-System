@@ -19,6 +19,7 @@ from atlas.workers.jobs import (
     execute_tool_job,
     expire_approvals_job,
     expire_memories_job,
+    extract_task_memories_job,
     index_knowledge_document_job,
     plan_task_job,
 )
@@ -79,6 +80,7 @@ class WorkerSettings:
         execute_tool_job,
         expire_approvals_job,
         expire_memories_job,
+        extract_task_memories_job,
         index_knowledge_document_job,
         plan_task_job,
         advance_task_job,

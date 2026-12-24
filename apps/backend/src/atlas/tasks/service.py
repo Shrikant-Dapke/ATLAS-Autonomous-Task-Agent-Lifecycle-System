@@ -17,13 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from atlas.agents.models import Agent, AgentVersion
 from atlas.agents.service import AgentRegistryService
-from atlas.api.deps import AuthContext, EnqueueExecutionFn
+from atlas.api.deps import AuthContext, EnqueueExecutionFn, EnqueueMemoryExtractFn
 from atlas.audit.service import AuditService
 from atlas.auth.models import User
 from atlas.bridge.manager import BridgeConnectionManager
 from atlas.bridge.models import Device, UserWorkspace
 from atlas.conversations.models import Conversation
-from atlas.core.config import Settings
+from atlas.core.config import Settings, get_settings
 from atlas.core.errors import (
     AtlasError,
     AuthorizationError,
@@ -33,6 +33,7 @@ from atlas.core.errors import (
     PlanValidationError,
     ValidationError,
 )
+from atlas.core.logging import get_logger
 from atlas.execution.crypto import (
     canonicalize_json,
     compute_sha256_hex,
@@ -44,6 +45,12 @@ from atlas.execution.models import Execution
 from atlas.execution.schemas import CreateExecutionRequest
 from atlas.execution.service import ExecutionMetadata, ExecutionRuntimeService
 from atlas.execution.state_machine import transition_execution_status
+from atlas.memory.context import MemoryContextService, PlanningMemoryContext
+from atlas.memory.extraction import (
+    capture_task_episodic_memory,
+    should_auto_extract_task_memories,
+)
+from atlas.memory.models import TaskMemoryRetrieval
 from atlas.planning.intelligence import IntelligenceEngine, resolve_planning_provider
 from atlas.planning.planner import TaskPlanner
 from atlas.providers.registry import ProviderRegistry
@@ -52,11 +59,18 @@ from atlas.rbac.service import RBACService
 from atlas.tasks.enums import TaskPlanStatus, TaskStatus, TaskStepStatus
 from atlas.tasks.events import TaskEventRecorder
 from atlas.tasks.models import Task, TaskEvent, TaskPlan, TaskStep
-from atlas.tasks.schemas import CreateTaskRequest, UpdateTaskRequest
+from atlas.tasks.schemas import (
+    CreateTaskRequest,
+    TaskContextResponse,
+    TaskMemoryRetrievalResponse,
+    UpdateTaskRequest,
+)
 from atlas.tasks.state_machine import transition_task_status
 from atlas.tools.enums import DataClassification, ExecutionStatus, ExecutionTarget
 from atlas.tools.registry import ToolRegistry
 from atlas.users.models import UserPreference
+
+logger = get_logger(__name__)
 
 _NON_TERMINAL_EXECUTION_STATUSES = {
     ExecutionStatus.CREATED.value,
@@ -819,6 +833,7 @@ class TaskOrchestratorService:
                 "name": ag.name,
                 "capabilities": ver.capabilities if ver else [],
                 "allowed_tools": ver.allowed_tools if ver else [],
+                "memory_policy": dict(ver.memory_policy or {}) if ver else {},
             }
             for ag, ver, _ in agent_rows
             if ver is not None
@@ -895,6 +910,8 @@ class TaskOrchestratorService:
         transition_task_status(task, TaskStatus.UNDERSTANDING)
         expected_replan_count = task.replan_count
         objective_snapshot = task.objective
+        conversation_id_snapshot = task.conversation_id
+        task_user_id_snapshot = task.user_id
         prefs_snapshot = dict(task.execution_preferences_json)
         await db.commit()
 
@@ -917,6 +934,20 @@ class TaskOrchestratorService:
         used_model = model or ""
         planning_exc: PlanningError | None = None
 
+        mem_ctx: PlanningMemoryContext = await MemoryContextService.retrieve_for_planning(
+            db,
+            user_id=task_user_id_snapshot,
+            auth=auth,
+            objective=objective_snapshot,
+            conversation_id=conversation_id_snapshot,
+            available_agents=available_agents,
+            data_classification=data_cls,
+            provider_deployment_scope=getattr(provider, "deployment_scope", "unknown"),
+            execution_preferences=prefs_snapshot,
+            settings=settings,
+            provider_registry=provider_registry,
+        )
+
         try:
             intent, _, _ = await IntelligenceEngine.extract_intent(
                 objective=objective_snapshot,
@@ -926,6 +957,8 @@ class TaskOrchestratorService:
                 model=model or None,
                 data_classification=data_cls,
                 execution_preferences=prefs_snapshot,
+                memory_context_xml=mem_ctx.memory_xml,
+                knowledge_context_xml=mem_ctx.knowledge_xml,
             )
             validated_plan, issues, raw_proposal, used_provider, used_model = (
                 await TaskPlanner.generate_and_validate_plan(
@@ -944,6 +977,8 @@ class TaskOrchestratorService:
                     prior_error_context=prior_error_context,
                     task_id=task_id,
                     allowed_agent_ids=allowed_agent_id_set,
+                    memory_context_xml=mem_ctx.memory_xml,
+                    knowledge_context_xml=mem_ctx.knowledge_xml,
                 )
             )
         except PlanningError as exc:
@@ -972,6 +1007,19 @@ class TaskOrchestratorService:
             raise ConflictError(
                 message="Task state changed concurrently while planning was in progress.",
                 code="INVALID_TASK_TRANSITION",
+            )
+
+        if mem_ctx.degraded:
+            await TaskEventRecorder.record(
+                db,
+                task_id=locked_task.id,
+                user_id=locked_task.user_id,
+                event_type="memory.retrieval_degraded",
+                payload={
+                    "phase": "planning",
+                    "reason": mem_ctx.degraded_reason or "unknown",
+                },
+                redis=redis,
             )
 
         if planning_exc is not None:
@@ -1038,6 +1086,14 @@ class TaskOrchestratorService:
             )
             db.add(rejected_plan)
             await db.flush()
+            if mem_ctx.items:
+                await MemoryContextService.record_task_retrievals(
+                    db,
+                    task_id=locked_task.id,
+                    plan_id=rejected_plan.id,
+                    user_id=locked_task.user_id,
+                    context=mem_ctx,
+                )
             transition_task_status(locked_task, TaskStatus.FAILED)
             locked_task.error_json = {
                 "code": "INVALID_PLAN",
@@ -1093,6 +1149,14 @@ class TaskOrchestratorService:
         )
         db.add(plan_row)
         await db.flush()
+        if mem_ctx.items:
+            await MemoryContextService.record_task_retrievals(
+                db,
+                task_id=locked_task.id,
+                plan_id=plan_row.id,
+                user_id=locked_task.user_id,
+                context=mem_ctx,
+            )
 
         step_rows: list[TaskStep] = []
         for step_spec in validated_plan.steps:
@@ -1175,6 +1239,74 @@ class TaskOrchestratorService:
         return locked_task, plan_row, step_rows
 
     @staticmethod
+    async def get_task_context(
+        db: AsyncSession,
+        *,
+        task_id: uuid.UUID,
+        auth: AuthContext,
+        plan_id: uuid.UUID | None = None,
+    ) -> TaskContextResponse:
+        # Strict owner-only access (F6 404 across USER/ADMIN/SUPER_ADMIN).
+        task = await db.scalar(
+            sa.select(Task).where(Task.id == task_id, Task.user_id == auth.user.id)
+        )
+        if task is None:
+            raise NotFoundError(message="Task not found.", code="TASK_NOT_FOUND")
+
+        filters = [
+            TaskMemoryRetrieval.task_id == task.id,
+            TaskMemoryRetrieval.user_id == auth.user.id,
+        ]
+        if plan_id is not None:
+            filters.append(TaskMemoryRetrieval.plan_id == plan_id)
+
+        rows = list(
+            (
+                await db.scalars(
+                    sa.select(TaskMemoryRetrieval)
+                    .where(*filters)
+                    .order_by(
+                        TaskMemoryRetrieval.created_at.desc(),
+                        TaskMemoryRetrieval.score.desc(),
+                    )
+                )
+            ).all()
+        )
+        degraded_event = await db.scalar(
+            sa.select(TaskEvent.id)
+            .where(
+                TaskEvent.task_id == task.id,
+                TaskEvent.user_id == auth.user.id,
+                TaskEvent.event_type == "memory.retrieval_degraded",
+            )
+            .limit(1)
+        )
+        items = [
+            TaskMemoryRetrievalResponse(
+                id=row.id,
+                task_id=row.task_id,
+                plan_id=row.plan_id,
+                source_kind=row.source_kind,  # type: ignore[arg-type]
+                memory_id=row.memory_id,
+                document_id=row.document_id,
+                chunk_id=row.chunk_id,
+                retrieval_mode=row.retrieval_mode,  # type: ignore[arg-type]
+                score=float(row.score),
+                excerpt=row.excerpt,
+                metadata=dict(row.metadata_json or {}),
+                created_at=row.created_at,
+            )
+            for row in rows
+        ]
+        return TaskContextResponse(
+            task_id=task.id,
+            plan_id=plan_id if plan_id is not None else task.current_plan_id,
+            degraded=degraded_event is not None,
+            items=items,
+            total=len(items),
+        )
+
+    @staticmethod
     async def advance_task(
         db: AsyncSession,
         *,
@@ -1185,6 +1317,8 @@ class TaskOrchestratorService:
         bridge_manager: BridgeConnectionManager,
         redis: Redis | None = None,
         enqueue_fn: EnqueueExecutionFn | None = None,
+        provider_registry: ProviderRegistry | None = None,
+        enqueue_extract_fn: EnqueueMemoryExtractFn | None = None,
         metadata: TaskMetadata | None = None,
     ) -> tuple[Task, TaskPlan, list[TaskStep]]:
         """Dispatch all dependency-ready steps of the active plan via M3 ExecutionRuntime."""
@@ -1293,7 +1427,13 @@ class TaskOrchestratorService:
         if not runnable_specs:
             if all_completed:
                 return await TaskOrchestratorService._verify_and_complete(
-                    db, task_id=active_task_id, plan_id=active_plan_id, redis=redis
+                    db,
+                    task_id=active_task_id,
+                    plan_id=active_plan_id,
+                    redis=redis,
+                    settings=settings,
+                    provider_registry=provider_registry,
+                    enqueue_extract_fn=enqueue_extract_fn,
                 )
             reloaded_task = await db.scalar(sa.select(Task).where(Task.id == active_task_id))
             reloaded_plan = await db.scalar(
@@ -1772,6 +1912,9 @@ class TaskOrchestratorService:
         task_id: uuid.UUID,
         plan_id: uuid.UUID,
         redis: Redis | None = None,
+        settings: Settings | None = None,
+        provider_registry: ProviderRegistry | None = None,
+        enqueue_extract_fn: EnqueueMemoryExtractFn | None = None,
     ) -> tuple[Task, TaskPlan, list[TaskStep]]:
         """Deterministic Verification Gate (Blueprint Section 5.10 & 8.2)."""
         task = await db.scalar(
@@ -1869,6 +2012,37 @@ class TaskOrchestratorService:
             metadata={"plan_id": str(plan.id), "steps_completed": len(steps)},
         )
         await db.commit()
+
+        # Post-commit fault-isolated memory hooks: failures must never roll back completion.
+        try:
+            await capture_task_episodic_memory(
+                db,
+                task_id=task.id,
+                settings=settings or get_settings(),
+                provider_registry=provider_registry,
+            )
+        except Exception as exc:
+            with contextlib.suppress(Exception):
+                await db.rollback()
+            logger.warning(
+                "task_episodic_capture_failed",
+                task_id=str(task.id),
+                error=type(exc).__name__,
+            )
+
+        if enqueue_extract_fn is not None:
+            try:
+                if await should_auto_extract_task_memories(db, task=task):
+                    await enqueue_extract_fn(task.id)
+            except Exception as exc:
+                with contextlib.suppress(Exception):
+                    await db.rollback()
+                logger.warning(
+                    "task_memory_extract_enqueue_failed",
+                    task_id=str(task.id),
+                    error=type(exc).__name__,
+                )
+
         return task, plan, steps
 
     @staticmethod
@@ -1881,6 +2055,8 @@ class TaskOrchestratorService:
         bridge_manager: BridgeConnectionManager,
         redis: Redis | None = None,
         enqueue_fn: EnqueueExecutionFn | None = None,
+        provider_registry: ProviderRegistry | None = None,
+        enqueue_extract_fn: EnqueueMemoryExtractFn | None = None,
     ) -> Task | None:
         """Propagate M3 Execution outcomes back into TaskStep & Task DAG progression."""
         execution = await db.scalar(sa.select(Execution).where(Execution.id == execution_id))
@@ -1981,7 +2157,13 @@ class TaskOrchestratorService:
             )
             if all(s.status == TaskStepStatus.COMPLETED.value for s in all_steps):
                 completed_task, _, _ = await TaskOrchestratorService._verify_and_complete(
-                    db, task_id=task.id, plan_id=plan.id, redis=redis
+                    db,
+                    task_id=task.id,
+                    plan_id=plan.id,
+                    redis=redis,
+                    settings=settings,
+                    provider_registry=provider_registry,
+                    enqueue_extract_fn=enqueue_extract_fn,
                 )
                 return completed_task
 
@@ -1998,6 +2180,8 @@ class TaskOrchestratorService:
                     bridge_manager=bridge_manager,
                     redis=redis,
                     enqueue_fn=enqueue_fn,
+                    provider_registry=provider_registry,
+                    enqueue_extract_fn=enqueue_extract_fn,
                 )
                 return advanced_task
             return task
@@ -2312,6 +2496,7 @@ class TaskOrchestratorService:
         bridge_manager: BridgeConnectionManager,
         redis: Redis | None = None,
         enqueue_fn: EnqueueExecutionFn | None = None,
+        enqueue_extract_fn: EnqueueMemoryExtractFn | None = None,
         replan: bool = False,
         metadata: TaskMetadata | None = None,
     ) -> tuple[Task, TaskPlan | None, list[TaskStep]]:
@@ -2430,5 +2615,7 @@ class TaskOrchestratorService:
             bridge_manager=bridge_manager,
             redis=redis,
             enqueue_fn=enqueue_fn,
+            provider_registry=provider_registry,
+            enqueue_extract_fn=enqueue_extract_fn,
             metadata=meta,
         )

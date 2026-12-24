@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from atlas.memory.schemas import MemoryResponse
 from atlas.tools.enums import DataClassification
 
 
@@ -160,3 +161,50 @@ class TaskEventsListResponse(BaseModel):
     task_id: uuid.UUID
     items: list[TaskEventResponse]
     total: int
+
+
+class TaskMemoryRetrievalResponse(BaseModel):
+    """Provenance record for a memory or knowledge chunk retrieved during task planning."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    task_id: uuid.UUID
+    plan_id: uuid.UUID | None
+    source_kind: Literal["memory", "knowledge_chunk"]
+    memory_id: uuid.UUID | None
+    document_id: uuid.UUID | None
+    chunk_id: uuid.UUID | None
+    retrieval_mode: Literal["hybrid", "lexical_only"]
+    score: float
+    excerpt: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+
+
+class TaskContextResponse(BaseModel):
+    """Retrieved memory and knowledge context provenance attached to a task."""
+
+    task_id: uuid.UUID
+    plan_id: uuid.UUID | None = None
+    degraded: bool = False
+    items: list[TaskMemoryRetrievalResponse]
+    total: int
+
+
+class ExtractTaskMemoriesRequest(BaseModel):
+    """Optional request payload for extracting proposed memories from a completed task."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str | None = Field(default=None, min_length=2, max_length=64)
+    mode: Literal["auto", "inline", "async"] = "auto"
+
+
+class ExtractTaskMemoriesResponse(BaseModel):
+    """Result of manual/triggered memory extraction for a completed task."""
+
+    task_id: uuid.UUID
+    status: Literal["queued", "completed", "skipped_policy"]
+    created_count: int = 0
+    memories: list[MemoryResponse] = Field(default_factory=list)
