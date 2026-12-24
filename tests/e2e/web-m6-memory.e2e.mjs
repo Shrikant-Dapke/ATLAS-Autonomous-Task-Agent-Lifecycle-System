@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
@@ -179,7 +180,7 @@ app.router.lifespan_context = e2e_lifespan
 uvicorn.run(app, host="127.0.0.1", port=int(os.environ["ATLAS_E2E_API_PORT"]), log_level="warning")
 `;
 
-function startE2EBackend(apiPort) {
+function startE2EBackend(apiPort, knowledgeDir) {
   return spawn("uv", ["run", "--directory", BACKEND_DIR, "python", "-c", PYTHON_HARNESS], {
     cwd: ROOT_DIR,
     env: {
@@ -189,6 +190,7 @@ function startE2EBackend(apiPort) {
       EMAIL_PROVIDER: "mock",
       LLM_DEFAULT_PROVIDER: "mock",
       MEMORY_CLOUD_EMBEDDINGS_ENABLED: "false",
+      KNOWLEDGE_DIR: knowledgeDir,
       ATLAS_E2E_API_PORT: String(apiPort),
       CORS_ORIGINS: JSON.stringify([
         `http://127.0.0.1:${WEB_PORT}`,
@@ -310,6 +312,12 @@ async function assertNoHorizontalOverflow(page, label) {
 
 async function run() {
   fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+  const tempKnowledgeDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), "atlas-m6-e2e-knowledge-"),
+  );
+  const tempUploadDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), "atlas-m6-e2e-upload-"),
+  );
   const skipBuild = process.env.ATLAS_E2E_SKIP_BUILD === "1";
 
   if (!skipBuild) {
@@ -317,7 +325,7 @@ async function run() {
     await buildNextApp(API_PORT);
   }
 
-  const backendProc = startE2EBackend(API_PORT);
+  const backendProc = startE2EBackend(API_PORT, tempKnowledgeDir);
   const webProc = startNextServer(WEB_PORT, API_PORT);
   let browser = null;
 
@@ -403,7 +411,7 @@ async function run() {
     // 4. Knowledge Documents -> Upload file & Paste text & view chunks
     await page.getByRole("tab", { name: /Knowledge Docs/i }).click();
     await page.getByRole("button", { name: "Upload File" }).click();
-    const tmpMd = path.join(SCREENSHOT_DIR, "release-runbook.md");
+    const tmpMd = path.join(tempUploadDir, "release-runbook.md");
     fs.writeFileSync(
       tmpMd,
       "# Release Runbook\n\nAlways verify canary checklist summary and rollback readiness before release.\n",
@@ -453,6 +461,11 @@ async function run() {
       .getByText(/Release Runbook|Release checklist policy v2/i)
       .first()
       .waitFor({ timeout: 15_000 });
+    const lexicalPills = await page.getByText("Lexical Only", { exact: true }).count();
+    assert.equal(lexicalPills, 1, `Expected exactly 1 'Lexical Only' pill, got ${lexicalPills}`);
+    await page
+      .getByText("Embeddings: Policy Skipped", { exact: true })
+      .waitFor({ timeout: 10_000 });
     await dismissToasts();
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, "memory-search-dark-1440.png"),
@@ -474,10 +487,13 @@ async function run() {
     await memSwitch.click();
     assert.equal(await memSwitch.getAttribute("aria-checked"), "true");
 
-    // Uses terms all present in the seeded memory so PG17 plainto_tsquery AND-matching retrieves provenance.
+    // Realistic natural-language objective containing extra words absent from seeded
+    // memory/doc so live PG17 Tier 2 OR-fallback retrieves provenance end-to-end.
     await page
       .getByLabel("Mission objective")
-      .fill("release checklist summary canary error rates");
+      .fill(
+        "Prepare tonight's production release checklist summary with canary error rates and rollback readiness",
+      );
     await page.getByRole("button", { name: "Create & Plan Mission" }).click();
     await page.waitForURL("**/tasks/*", { timeout: 30_000 });
 
@@ -530,6 +546,8 @@ async function run() {
     if (browser) await browser.close();
     await killProcessTree(webProc);
     await killProcessTree(backendProc);
+    fs.rmSync(tempKnowledgeDir, { recursive: true, force: true });
+    fs.rmSync(tempUploadDir, { recursive: true, force: true });
   }
 }
 

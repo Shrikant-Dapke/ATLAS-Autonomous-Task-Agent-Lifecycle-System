@@ -391,6 +391,7 @@ describe("M6-6 Memory & Knowledge Hub", () => {
     expect(await screen.findByText("Hybrid RRF")).toBeInTheDocument();
     expect(screen.getByText("RRF 0.0321")).toBeInTheDocument();
     expect(screen.getByText("Vec 0.912")).toBeInTheDocument();
+    expect(screen.getByText("Embeddings: Vector Ready")).toBeInTheDocument();
 
     // Knowledge Docs tab -> view chunks + reindex.
     fireEvent.click(screen.getByRole("tab", { name: /Knowledge Docs/i }));
@@ -560,5 +561,29 @@ describe("M6-6 Memory & Knowledge Hub", () => {
         }),
       ),
     );
+  });
+
+  it("distinguishes retrieval mode and query embedding status badges in lexical-only mode", async () => {
+    setupAuth({
+      apiOverrides: {
+        searchMemories: vi.fn().mockResolvedValue({
+          query: "canary rollback",
+          retrieval_mode: "lexical_only",
+          embedding_status: "skipped_policy",
+          total: 0,
+          hits: [],
+        }),
+      },
+    });
+    render(wrap(<MemoryHubView />));
+
+    fireEvent.click(screen.getByRole("tab", { name: "Hybrid Search" }));
+    fireEvent.change(screen.getByLabelText(/Semantic & Lexical Query/i), {
+      target: { value: "canary rollback" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    expect(await screen.findAllByText("Lexical Only")).toHaveLength(1);
+    expect(screen.getByText("Embeddings: Policy Skipped")).toBeInTheDocument();
   });
 });

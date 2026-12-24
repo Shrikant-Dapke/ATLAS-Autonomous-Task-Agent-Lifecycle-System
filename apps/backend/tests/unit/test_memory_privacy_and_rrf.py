@@ -12,7 +12,12 @@ from atlas.auth.models import User
 from atlas.core.config import Settings
 from atlas.memory.embedding import EmbeddingService, compute_content_hash, scrub_memory_text
 from atlas.memory.models import Memory
-from atlas.memory.retrieval import compute_rrf_score
+from atlas.memory.retrieval import (
+    _build_pg_or_websearch_query,
+    _extract_meaningful_tokens,
+    _lexical_overlap_score,
+    compute_rrf_score,
+)
 from atlas.memory.service import MemoryService
 from atlas.providers.base import (
     EmbeddingResponse,
@@ -299,3 +304,56 @@ async def test_expire_stale_memories_marks_expired_and_clears_vectors(
     assert stale.embedding_status == "skipped_policy"
     assert fresh.status == "active"
     assert fresh.embedding is not None
+
+
+def test_extract_meaningful_tokens_strips_stopwords_sanitizes_and_caps() -> None:
+    noisy = (
+        "Please prepare the release & | ! () ; -- checklist with "
+        "canary metrics rollback readiness deployment verification health "
+        "smoke staging production monitoring alerts extra_one extra_two"
+    )
+    tokens = _extract_meaningful_tokens(noisy)
+    assert "please" not in tokens
+    assert "the" not in tokens
+    assert "with" not in tokens
+    assert all(tok.replace("_", "").isalnum() for tok in tokens)
+    assert len(tokens) == 12
+    assert tokens[0] == "prepare"
+    assert tokens[1] == "release"
+
+    # Deduplication preserves order
+    assert _extract_meaningful_tokens("canary Canary CHECKLIST") == ["canary", "checklist"]
+
+
+def test_build_pg_or_websearch_query_requires_two_safe_tokens() -> None:
+    assert _build_pg_or_websearch_query([]) is None
+    assert _build_pg_or_websearch_query(["canary"]) is None
+    assert _build_pg_or_websearch_query(["canary", "bad|token", "drop;"]) is None
+    assert _build_pg_or_websearch_query(["canary", "release", "rollback"]) == (
+        "canary OR release OR rollback"
+    )
+
+
+def test_sqlite_lexical_overlap_parity_and_noise_guardrails() -> None:
+    exact = _lexical_overlap_score(
+        "canary metrics rollback",
+        "Verify canary metrics and rollback readiness before promotion.",
+    )
+    partial_four = _lexical_overlap_score(
+        "prepare tonight release checklist canary metrics rollback",
+        "Release checklist policy: verify canary metrics and rollback readiness.",
+    )
+    noisy_single = _lexical_overlap_score(
+        "prepare tonight release checklist canary metrics rollback",
+        "Prepare Friday team lunch options.",
+    )
+    partial_two = _lexical_overlap_score(
+        "canary tonight",
+        "Always check canary metrics before deploying.",
+    )
+
+    assert exact == 1.0
+    assert 0.0 < partial_four <= 0.5
+    assert exact > partial_four
+    assert noisy_single == 0.0
+    assert 0.0 < partial_two <= 0.5

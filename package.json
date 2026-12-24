@@ -9,6 +9,7 @@
     "test:desktop": "pnpm --filter @atlas/desktop test",
     "test:e2e:web": "node tests/e2e/web-auth.e2e.mjs",
     "test:e2e:web:m5": "node tests/e2e/web-m5.e2e.mjs",
+    "test:e2e:web:m6": "node tests/e2e/web-m6-memory.e2e.mjs",
     "test:e2e:desktop": "node tests/e2e/desktop-packaged.e2e.mjs",
     "build:web": "pnpm --filter @atlas/web build",
     "build:desktop": "pnpm --filter @atlas/desktop build"

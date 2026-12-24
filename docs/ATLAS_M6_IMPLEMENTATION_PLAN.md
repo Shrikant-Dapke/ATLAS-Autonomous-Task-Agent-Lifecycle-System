@@ -1,11 +1,11 @@
 # ATLAS — Milestone 6: Memory & Knowledge Core — Architecture & Implementation Plan
 
-> **Document Status:** Approved Specification — Phase M6-0 Persisted (Authorized Scope: M6-0 + M6-1 Only; Stop Before M6-2)
+> **Document Status:** COMPLETE — Phases M6-0 through M6-7 Implemented & Verified (M6-7 Pending Final Commit Approval)
 > **Approved Decisions:**
 > 1. Complete M6 Memory & Knowledge Core architecture and all consolidated security/reliability decisions **APPROVED**.
 > 2. Three bounded Python backend dependencies **APPROVED** for M6-1: `pgvector`, `python-multipart`, and `pypdf`.
 > 3. Default Gemini embedding model updated from `text-embedding-004` to `gemini-embedding-001`, with explicit `output_dimensionality=768` and environment-variable override support (`GEMINI_EMBEDDING_MODEL`, `MEMORY_EMBEDDING_DIMENSIONS`).
-> 4. Execution authorized for **Phase M6-0 + Phase M6-1** only; report verification results and await explicit approval before Phase M6-2.
+> 4. All phases **M6-0 through M6-6** committed on `main`; **M6-7** implemented and verified, awaiting final diff review and commit approval before M7 code work begins.
 >
 > **Baseline Commits:** `018a02b` (Waves 0–4 Product Experience Transformation), `54bac33` (Wave 5 Agent Studio & Account Polish) on `main`
 > **Cross-References:**
@@ -203,3 +203,38 @@ flowchart LR
 3. All 7 security controls (T-M6-1 through T-M6-7) verified by automated tests.
 4. Web `/memory` and Mission Studio provenance panel visually audited in dark & light themes across 4 viewports with zero web storage and zero console/page errors.
 5. This document updated with final verification evidence.
+
+---
+
+## 8. Final Milestone 6 Verification Evidence
+
+### 8.1 Phase Commit Trail (`main`)
+
+| Phase | Commit | Summary |
+|---|---|---|
+| **M6-0 + M6-1** | `6f3e839` | Foundation plan, `pgvector` / `python-multipart` / `pypdf`, `VectorCompat(768)`, `gemini-embedding-001`, 8 RBAC permissions, Alembic `0005_m6_memory_knowledge` |
+| **M6-2** | `5e9ee14` | Privacy-aware `MemoryService`, fail-closed cloud gate, hybrid RRF retrieval, GDPR cleanup |
+| **M6-3** | `5fd37ea` | Secure Knowledge Document pipeline (`pypdf` bounds, contained storage, SHA-256, ARQ job) |
+| **M6-4** | `f43dbbc` | Lightweight Conversations backend + task linking (`ON DELETE SET NULL`) |
+| **M6-5** | `a06fca3` | Intelligence/Planner XML context injection, provenance log, episodic capture + `retry_task` forwarding remediation |
+| **M6-6** | `e023f17` | Web Memory & Knowledge Hub (`/memory`), Mission Studio provenance panel, Goal Launcher/Task Builder opt-in toggles |
+| **M6-7** | *Pending commit approval* | 3-tier PostgreSQL lexical OR-fallback & rank normalization + SQLite parity, temp `KNOWLEDGE_DIR` E2E isolation, `HybridSearchPanel` badge polish, opt-in live Gemini smoke tests, and closure docs |
+
+### 8.2 M6-7 Verification Matrix
+
+| Check | Command | Result |
+|---|---|---|
+| **Ruff Lint** | `uv run --directory apps/backend ruff check src tests` | `All checks passed!` |
+| **Backend Non-Integration Suite** | `uv run --directory apps/backend pytest -v -m "not integration"` | `159 passed, 35 deselected` (prior to PG-only rank normalization) |
+| **Targeted M6 Unit, API & Live PG17 Integration Suite** | `uv run --directory apps/backend pytest -v tests/unit/test_memory_privacy_and_rrf.py tests/unit/test_memory_context_and_extraction.py tests/api/test_memories_api.py tests/api/test_knowledge_api.py tests/api/test_task_memory_integration_api.py tests/integration/test_memory_pgvector_integration.py tests/integration/test_knowledge_pgvector_integration.py tests/integration/test_conversations_pg_integration.py tests/integration/test_task_memory_pg_integration.py tests/integration/test_gemini_live_opt_in.py` | `30 passed, 2 skipped` (`test_gemini_live_opt_in.py` skipped cleanly with `ATLAS_RUN_LIVE_GEMINI_TESTS` unset) |
+| **Monorepo Typecheck** | `pnpm typecheck` | Passed (`@atlas/shared-types`, `@atlas/desktop`, `@atlas/web`) |
+| **Web Unit/Component Tests** | `pnpm test:web` | `23 passed (23)` files, `164 passed (164)` tests |
+| **M6 Memory & Knowledge E2E** | `pnpm test:e2e:web:m6` | `PASS` (isolated temp `KNOWLEDGE_DIR`, extra-word Tier 2 OR-fallback, distinct `Lexical Only` + `Embeddings: Policy Skipped` badges, `21/21` Next.js build pages) |
+| **Web Auth E2E (`dev` + `start`)** | `pnpm test:e2e:web` | `PASS` |
+| **Web M5 E2E (Journeys 1–8)** | `pnpm test:e2e:web:m5` | `PASS` |
+| **Alembic Head** | `alembic current` / `alembic heads` | `0005_m6_memory_knowledge (head)` |
+
+### 8.3 Environment & Integration Disclosures
+- **Opt-In Live Gemini Tests:** `apps/backend/tests/integration/test_gemini_live_opt_in.py` is gated behind `ATLAS_RUN_LIVE_GEMINI_TESTS=1` and was **not** executed live in this offline-safe verification pass.
+- **Google OAuth:** Live Google OAuth sign-in remains **unverified** in this environment (real OAuth credentials are not configured).
+- **Temporary Storage Hygiene:** `tests/e2e/web-m6-memory.e2e.mjs` now writes uploads and backend knowledge storage to OS temp directories removed in `finally`, leaving no `apps/backend/data/` directory in the repository.

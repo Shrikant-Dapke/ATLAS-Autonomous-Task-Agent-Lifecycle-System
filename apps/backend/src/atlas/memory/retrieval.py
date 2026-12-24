@@ -8,6 +8,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 import sqlalchemy as sa
 from pgvector.sqlalchemy import Vector as PgVector
@@ -25,7 +26,163 @@ RRF_K = 60.0
 _CANDIDATE_MULTIPLIER = 4
 _MIN_CANDIDATES = 25
 _TOKEN_RE = re.compile(r"[a-z0-9_]+")
+_SAFE_TS_TOKEN_RE = re.compile(r"^[a-z0-9_]+$")
+_MAX_OR_TERMS = 12
+_OR_RANK_DISCOUNT = 0.5
+_OR_MIN_FTS_RANK = 0.005
+_MAX_ILIKE_QUERY_CHARS = 80
 _READY_DOC_STATUSES = ("ready", "ready_lexical_only")
+_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "been",
+        "being",
+        "but",
+        "by",
+        "can",
+        "could",
+        "did",
+        "do",
+        "does",
+        "for",
+        "from",
+        "had",
+        "has",
+        "have",
+        "he",
+        "her",
+        "here",
+        "hers",
+        "him",
+        "his",
+        "how",
+        "if",
+        "in",
+        "into",
+        "is",
+        "it",
+        "its",
+        "just",
+        "may",
+        "me",
+        "might",
+        "more",
+        "most",
+        "must",
+        "my",
+        "need",
+        "no",
+        "nor",
+        "not",
+        "now",
+        "of",
+        "on",
+        "only",
+        "or",
+        "other",
+        "our",
+        "out",
+        "over",
+        "please",
+        "should",
+        "so",
+        "some",
+        "such",
+        "than",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "through",
+        "to",
+        "too",
+        "under",
+        "up",
+        "use",
+        "using",
+        "very",
+        "want",
+        "was",
+        "we",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "who",
+        "will",
+        "with",
+        "would",
+        "you",
+        "your",
+    }
+)
+
+
+def _extract_meaningful_tokens(query: str) -> list[str]:
+    """Extract deduplicated lowercase alphanumeric/underscore terms without stopwords."""
+    raw = _TOKEN_RE.findall(query.lower())
+    deduped = list(dict.fromkeys(raw))
+    meaningful = [tok for tok in deduped if len(tok) >= 2 and tok not in _STOPWORDS]
+    if meaningful:
+        return meaningful[:_MAX_OR_TERMS]
+    longer = [tok for tok in deduped if len(tok) >= 2]
+    if longer:
+        return longer[:_MAX_OR_TERMS]
+    return deduped[:_MAX_OR_TERMS]
+
+
+def _min_or_overlap(token_count: int) -> int:
+    """Require >=2 matching terms on 4+ token queries to suppress noisy single-word hits."""
+    return 2 if token_count >= 4 else 1
+
+
+def _build_pg_or_websearch_query(tokens: Sequence[str]) -> str | None:
+    """Build a sanitized OR expression suitable for PostgreSQL websearch_to_tsquery."""
+    safe_tokens = [tok for tok in tokens if _SAFE_TS_TOKEN_RE.fullmatch(tok)]
+    if len(safe_tokens) < 2:
+        return None
+    return " OR ".join(safe_tokens)
+
+
+def _pg_matched_token_count_expr(
+    tsv_col: Any, tokens: Sequence[str]
+) -> sa.ColumnElement[int]:
+    """Count distinct query tokens matching a PostgreSQL tsvector column (stemmer-aware)."""
+    parts = [
+        sa.case((tsv_col.op("@@")(sa.func.plainto_tsquery("english", tok)), 1), else_=0)
+        for tok in tokens
+    ]
+    expr: sa.ColumnElement[int] = parts[0]
+    for part in parts[1:]:
+        expr = expr + part
+    return expr
+
+
+def _normalize_pg_and_rank(raw_rank: float) -> float:
+    """Map Tier 1 exact-AND ts_rank_cd monotonically into [0.5, 1.0)."""
+    raw = max(0.0, float(raw_rank))
+    return round(0.5 + 0.5 * (raw / (raw + 1.0)), 6)
+
+
+def _normalize_pg_or_rank(raw_rank: float, matched_tokens: int, total_terms: int) -> float:
+    """Map Tier 2 discounted OR ts_rank_cd monotonically into [0.0, 0.5)."""
+    raw = max(0.0, float(raw_rank))
+    ratio = max(0.0, min(1.0, matched_tokens / max(1, total_terms)))
+    return round(_OR_RANK_DISCOUNT * ratio * (raw / (raw + 1.0)), 6)
 
 
 def _escape_like(value: str) -> str:
@@ -51,17 +208,29 @@ def _cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
 
 
 def _lexical_overlap_score(query: str, text: str) -> float:
-    q_tokens = set(_TOKEN_RE.findall(query.lower()))
+    q_tokens = _extract_meaningful_tokens(query)
     if not q_tokens:
         return 0.0
     t_lower = text.lower()
-    if query.lower() in t_lower:
+    stripped_query = query.strip().lower()
+    if stripped_query and stripped_query in t_lower:
         return 1.0
     t_tokens = set(_TOKEN_RE.findall(t_lower))
     if not t_tokens:
         return 0.0
-    overlap = len(q_tokens & t_tokens)
-    return overlap / len(q_tokens)
+    t_stems = {tt.rstrip("s") for tt in t_tokens if len(tt) >= 4}
+    matched = sum(
+        1
+        for qt in q_tokens
+        if qt in t_tokens or (len(qt) >= 4 and qt.rstrip("s") in t_stems)
+    )
+    if matched == 0:
+        return 0.0
+    if matched == len(q_tokens):
+        return 1.0
+    if matched < _min_or_overlap(len(q_tokens)):
+        return 0.0
+    return round(_OR_RANK_DISCOUNT * (matched / len(q_tokens)), 6)
 
 
 def compute_rrf_score(
@@ -367,6 +536,7 @@ class MemoryRetrievalService:
                 candidates[key] = cand
 
         # 2) PostgreSQL generated tsvector full-text search (GIN index)
+        # Tier 1: Exact AND semantics via plainto_tsquery.
         tsq = sa.func.plainto_tsquery("english", query)
         tsv_col = sa.column("search_tsv")
         rank_expr = sa.func.ts_rank_cd(tsv_col, tsq).label("fts_rank")
@@ -380,11 +550,51 @@ class MemoryRetrievalService:
         for row, fts_rank in fts_rows:
             key = ("memory", row.id)
             cand = candidates.get(key) or _memory_to_candidate(row)
-            cand.lexical_score = float(fts_rank)
+            cand.lexical_score = _normalize_pg_and_rank(float(fts_rank))
             candidates[key] = cand
 
-        # Safe ILIKE fallback for punctuation/code terms where plainto_tsquery yields zero matches.
+        # Tier 2: Sanitized OR fallback with overlap & minimum-rank guardrails.
+        or_rows: Sequence[Any] = ()
         if not fts_rows:
+            meaningful = _extract_meaningful_tokens(query)
+            or_expr = _build_pg_or_websearch_query(meaningful)
+            if or_expr is not None:
+                or_tsq = sa.func.websearch_to_tsquery("english", or_expr)
+                or_rank_raw = sa.func.ts_rank_cd(tsv_col, or_tsq)
+                match_count_raw = _pg_matched_token_count_expr(tsv_col, meaningful)
+                min_overlap = _min_or_overlap(len(meaningful))
+                or_stmt = (
+                    sa.select(
+                        Memory,
+                        or_rank_raw.label("fts_or_rank"),
+                        match_count_raw.label("matched_tokens"),
+                    )
+                    .where(
+                        *base_filters,
+                        tsv_col.op("@@")(or_tsq),
+                        match_count_raw >= min_overlap,
+                        or_rank_raw >= _OR_MIN_FTS_RANK,
+                    )
+                    .order_by(match_count_raw.desc(), or_rank_raw.desc())
+                    .limit(candidate_cap)
+                )
+                or_rows = (await db.execute(or_stmt)).all()
+                total_terms = len(meaningful)
+                for row, fts_or_rank, matched_tokens in or_rows:
+                    key = ("memory", row.id)
+                    cand = candidates.get(key) or _memory_to_candidate(row)
+                    discounted = _normalize_pg_or_rank(
+                        float(fts_or_rank), int(matched_tokens), total_terms
+                    )
+                    cand.lexical_score = max(cand.lexical_score or 0.0, discounted)
+                    candidates[key] = cand
+
+        # Tier 3: Bounded short-query ILIKE fallback for punctuation/code terms.
+        if (
+            not fts_rows
+            and not or_rows
+            and len(query.strip()) <= _MAX_ILIKE_QUERY_CHARS
+        ):
             pattern = f"%{_escape_like(query)}%"
             like_stmt = (
                 sa.select(Memory)
@@ -404,7 +614,13 @@ class MemoryRetrievalService:
                 cand = candidates.get(key) or _memory_to_candidate(row)
                 cand.lexical_score = max(
                     cand.lexical_score or 0.0,
-                    _lexical_overlap_score(query, f"{row.title or ''} {row.content}") or 0.1,
+                    min(
+                        0.49,
+                        _lexical_overlap_score(
+                            query, f"{row.title or ''} {row.content}"
+                        )
+                        or 0.1,
+                    ),
                 )
                 candidates[key] = cand
 
@@ -450,6 +666,7 @@ class MemoryRetrievalService:
                 cand.vector_score = sim
                 candidates[key] = cand
 
+        # Tier 1: Exact AND semantics via plainto_tsquery.
         tsq = sa.func.plainto_tsquery("english", query)
         tsv_col = sa.literal_column("document_chunks.search_tsv")
         rank_expr = sa.func.ts_rank_cd(tsv_col, tsq).label("fts_rank")
@@ -464,10 +681,56 @@ class MemoryRetrievalService:
         for chunk, doc_title, fts_rank in fts_rows:
             key = ("knowledge_chunk", chunk.id)
             cand = candidates.get(key) or _chunk_to_candidate(chunk, doc_title)
-            cand.lexical_score = float(fts_rank)
+            cand.lexical_score = _normalize_pg_and_rank(float(fts_rank))
             candidates[key] = cand
 
+        # Tier 2: Sanitized OR fallback with overlap & minimum-rank guardrails.
+        or_rows: Sequence[Any] = ()
         if not fts_rows:
+            meaningful = _extract_meaningful_tokens(query)
+            or_expr = _build_pg_or_websearch_query(meaningful)
+            if or_expr is not None:
+                or_tsq = sa.func.websearch_to_tsquery("english", or_expr)
+                or_rank_raw = sa.func.ts_rank_cd(tsv_col, or_tsq)
+                match_count_raw = _pg_matched_token_count_expr(tsv_col, meaningful)
+                min_overlap = _min_or_overlap(len(meaningful))
+                or_stmt = (
+                    sa.select(
+                        DocumentChunk,
+                        KnowledgeDocument.title,
+                        or_rank_raw.label("fts_or_rank"),
+                        match_count_raw.label("matched_tokens"),
+                    )
+                    .join(
+                        KnowledgeDocument,
+                        KnowledgeDocument.id == DocumentChunk.document_id,
+                    )
+                    .where(
+                        *base_filters,
+                        tsv_col.op("@@")(or_tsq),
+                        match_count_raw >= min_overlap,
+                        or_rank_raw >= _OR_MIN_FTS_RANK,
+                    )
+                    .order_by(match_count_raw.desc(), or_rank_raw.desc())
+                    .limit(candidate_cap)
+                )
+                or_rows = (await db.execute(or_stmt)).all()
+                total_terms = len(meaningful)
+                for chunk, doc_title, fts_or_rank, matched_tokens in or_rows:
+                    key = ("knowledge_chunk", chunk.id)
+                    cand = candidates.get(key) or _chunk_to_candidate(chunk, doc_title)
+                    discounted = _normalize_pg_or_rank(
+                        float(fts_or_rank), int(matched_tokens), total_terms
+                    )
+                    cand.lexical_score = max(cand.lexical_score or 0.0, discounted)
+                    candidates[key] = cand
+
+        # Tier 3: Bounded short-query ILIKE fallback for punctuation/code terms.
+        if (
+            not fts_rows
+            and not or_rows
+            and len(query.strip()) <= _MAX_ILIKE_QUERY_CHARS
+        ):
             pattern = f"%{_escape_like(query)}%"
             like_stmt = (
                 sa.select(DocumentChunk, KnowledgeDocument.title)
@@ -482,7 +745,7 @@ class MemoryRetrievalService:
                 cand = candidates.get(key) or _chunk_to_candidate(chunk, doc_title)
                 cand.lexical_score = max(
                     cand.lexical_score or 0.0,
-                    _lexical_overlap_score(query, chunk.content) or 0.1,
+                    min(0.49, _lexical_overlap_score(query, chunk.content) or 0.1),
                 )
                 candidates[key] = cand
 
