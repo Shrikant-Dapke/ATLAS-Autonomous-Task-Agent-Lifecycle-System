@@ -27,6 +27,7 @@ export interface MissionsViewProps {
   agents: AgentItem[];
   onSummaryDirty?: () => void;
   initialTasks?: TaskSummary[];
+  initialDetail?: TaskDetailResponse | null;
   initialError?: string | null;
 }
 
@@ -36,6 +37,7 @@ export function MissionsView({
   agents,
   onSummaryDirty,
   initialTasks,
+  initialDetail = null,
   initialError = null,
 }: MissionsViewProps) {
   const [tasks, setTasks] = useState<TaskSummary[]>(initialTasks ?? []);
@@ -46,7 +48,7 @@ export function MissionsView({
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(
     initialTasks?.[0]?.id ?? null,
   );
-  const [detail, setDetail] = useState<TaskDetailResponse | null>(null);
+  const [detail, setDetail] = useState<TaskDetailResponse | null>(initialDetail);
   const [events, setEvents] = useState<TaskEventItem[]>([]);
   const [detailLoading, setDetailLoading] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
@@ -157,13 +159,29 @@ export function MissionsView({
     }
   };
 
-  const handleAction = async (kind: "execute" | "cancel" | "retry") => {
+  const handleAction = async (kind: "plan" | "execute" | "cancel" | "retry") => {
     if (!detail || actionBusy) return;
     setActionBusy(true);
     setError(null);
     setNotice(null);
     try {
-      if (kind === "execute") {
+      if (kind === "plan") {
+        try {
+          const planned = await api.planTaskWithRecovery(detail.task.id);
+          setDetail(planned);
+          setNotice(
+            `Plan ready — status is '${planned.task.status}'. Review steps before execution.`,
+          );
+        } catch (planErr) {
+          if (isTimeoutError(planErr)) {
+            setNotice(
+              "Planning exceeded 10s IPC window. Check mission status shortly.",
+            );
+          } else {
+            throw planErr;
+          }
+        }
+      } else if (kind === "execute") {
         await api.executeTask(detail.task.id);
         setNotice("Execution requested.");
       } else if (kind === "cancel") {
@@ -356,6 +374,16 @@ export function MissionsView({
               </div>
 
               <div className="flex flex-wrap gap-2">
+                {detail.task.status === "created" && (
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() => void handleAction("plan")}
+                    className="rounded-lg bg-[var(--atlas-accent-primary)] px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-50"
+                  >
+                    Plan Mission
+                  </button>
+                )}
                 {detail.task.status === "ready" && (
                   <button
                     type="button"

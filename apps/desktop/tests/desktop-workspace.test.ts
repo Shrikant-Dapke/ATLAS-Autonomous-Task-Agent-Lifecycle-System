@@ -258,6 +258,8 @@ describe("Desktop four-workspace Obsidian Telemetry rendering", () => {
     expect(html).toContain('data-testid="bridge-status-state"');
     expect(html).toContain("disconnected");
     expect(html).toContain("Bridge offline");
+    expect(html).not.toContain("`read_only`");
+    expect(html).toContain("<code");
   });
 
   it("renders MissionsView empty, populated, and error states", () => {
@@ -272,6 +274,43 @@ describe("Desktop four-workspace Obsidian Telemetry rendering", () => {
     );
     expect(emptyHtml).toContain("No missions found for this filter.");
     expect(emptyHtml).toContain("API unreachable");
+
+    const createdTask = {
+      id: SAMPLE_UUID,
+      user_id: SAMPLE_UUID,
+      conversation_id: null,
+      title: "Unplanned mission",
+      objective: "Generate plan from desktop",
+      status: "created",
+      priority: 3,
+      autonomy_level: "assisted",
+      data_classification: "internal",
+      execution_preferences_json: {},
+      intent_json: null,
+      current_plan_id: null,
+      result_json: null,
+      error_json: null,
+      retry_count: 0,
+      max_retries: 3,
+      replan_count: 0,
+      max_replans: 2,
+      idempotency_key: null,
+      started_at: null,
+      finished_at: null,
+      created_at: "2026-12-25T00:00:00Z",
+      updated_at: "2026-12-25T00:00:00Z",
+    };
+    const createdDetailHtml = renderToStaticMarkup(
+      React.createElement(MissionsView, {
+        api,
+        userId: SAMPLE_UUID,
+        agents: [],
+        initialTasks: [createdTask],
+        initialDetail: { task: createdTask, plans: [], steps: [] },
+      }),
+    );
+    expect(createdDetailHtml).toContain("Unplanned mission");
+    expect(createdDetailHtml).toContain("Plan Mission");
   });
 
   it("renders ApprovalsView pending item with collapsed hash section", () => {

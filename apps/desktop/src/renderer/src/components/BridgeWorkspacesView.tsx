@@ -273,7 +273,11 @@ export function BridgeWorkspacesView({
                 Authorized Workspaces
               </h3>
               <p className="text-xs text-[var(--atlas-text-muted)]">
-                Explicitly grant local directory access (`read_only` default).
+                Explicitly grant local directory access (
+                <code className="font-mono text-[11px] text-[var(--atlas-text-secondary)]">
+                  read_only
+                </code>{" "}
+                default).
               </p>
             </div>
             <div className="flex items-center gap-2">
