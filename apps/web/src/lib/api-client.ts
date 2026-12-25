@@ -71,6 +71,7 @@ import type {
   TaskDetailResponse,
   TaskEventsListResponse,
   TaskSummary,
+  ToolDefinitionItem,
   ToolListResponse,
   UpdateAgentRequest,
   UpdateKnowledgeDocumentRequest,
@@ -78,6 +79,7 @@ import type {
   UpdatePreferencesRequest,
   UpdateProfileRequest,
   UpdateTaskRequest,
+  UpdateToolEnabledRequest,
   UserPreferences,
   UserProfile,
   UserProfileDetail,
@@ -1030,12 +1032,67 @@ export class AtlasApiClient {
     return this.request<ToolListResponse>(`/tools${suffix}`, { accessToken });
   }
 
+  getToolDefinition(
+    accessToken: string,
+    name: string,
+    version?: string,
+  ): Promise<ToolDefinitionItem> {
+    const suffix = version ? `?version=${encodeURIComponent(version)}` : "";
+    return this.request<ToolDefinitionItem>(
+      `/tools/${encodeURIComponent(name)}${suffix}`,
+      { accessToken },
+    );
+  }
+
+  updateToolEnabled(
+    accessToken: string,
+    name: string,
+    version: string,
+    payload: UpdateToolEnabledRequest,
+  ): Promise<ToolDefinitionItem> {
+    return this.request<ToolDefinitionItem>(
+      `/tools/${encodeURIComponent(name)}/${encodeURIComponent(version)}`,
+      {
+        method: "PATCH",
+        accessToken,
+        body: payload,
+        includeCsrf: true,
+      },
+    );
+  }
+
   listDevices(accessToken: string): Promise<DeviceItem[]> {
     return this.request<DeviceItem[]>("/devices", { accessToken });
   }
 
+  revokeDevice(accessToken: string, deviceId: string): Promise<DeviceItem> {
+    return this.request<DeviceItem>(
+      `/devices/${encodeURIComponent(deviceId)}/revoke`,
+      {
+        method: "POST",
+        accessToken,
+        body: {},
+        includeCsrf: true,
+      },
+    );
+  }
+
   listWorkspaces(accessToken: string): Promise<WorkspaceItem[]> {
     return this.request<WorkspaceItem[]>("/workspaces", { accessToken });
+  }
+
+  deactivateWorkspace(
+    accessToken: string,
+    workspaceId: string,
+  ): Promise<WorkspaceItem> {
+    return this.request<WorkspaceItem>(
+      `/workspaces/${encodeURIComponent(workspaceId)}`,
+      {
+        method: "DELETE",
+        accessToken,
+        includeCsrf: true,
+      },
+    );
   }
 
   getDashboardSummary(accessToken: string): Promise<DashboardSummary> {

@@ -100,6 +100,14 @@ function IconMemory() {
   );
 }
 
+function IconCapabilities() {
+  return (
+    <svg {...ICON_PROPS}>
+      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z" />
+    </svg>
+  );
+}
+
 function resolveSectionLabel(pathname: string, title?: string): string {
   if (title) return title;
   if (pathname === "/") return "Overview";
@@ -112,6 +120,7 @@ function resolveSectionLabel(pathname: string, title?: string): string {
   if (pathname.startsWith("/executions/")) return "Execution Detail";
   if (pathname.startsWith("/executions")) return "Execution Explorer";
   if (pathname.startsWith("/agents")) return "Agent Studio";
+  if (pathname.startsWith("/capabilities")) return "Capabilities Hub";
   if (pathname.startsWith("/memory")) return "Memory & Knowledge";
   if (pathname.startsWith("/profile")) return "Profile";
   if (pathname.startsWith("/settings")) return "Settings";
@@ -199,6 +208,10 @@ export function AppShell({
   const canViewApprovals = hasPermission(permissions, "approvals:read:own");
   const canViewExecutions = hasPermission(permissions, "executions:read:own");
   const canViewAgents = hasPermission(permissions, "agents:read");
+  const canViewCapabilities =
+    hasPermission(permissions, "tools:read") ||
+    hasPermission(permissions, "devices:manage:own") ||
+    hasPermission(permissions, "workspaces:manage:own");
   const canViewMemory =
     hasPermission(permissions, "memories:read:own") ||
     hasPermission(permissions, "knowledge:read:own");
@@ -245,11 +258,20 @@ export function AppShell({
       ...(canViewAgents
         ? [{ href: "/agents", label: "Agents", icon: <IconAgents /> }]
         : []),
+      ...(canViewCapabilities
+        ? [
+            {
+              href: "/capabilities",
+              label: "Capabilities",
+              icon: <IconCapabilities />,
+            },
+          ]
+        : []),
       ...(canViewMemory
         ? [{ href: "/memory", label: "Memory", icon: <IconMemory /> }]
         : []),
     ],
-    [canViewAgents, canViewMemory],
+    [canViewAgents, canViewCapabilities, canViewMemory],
   );
 
   const accountLinks = useMemo(

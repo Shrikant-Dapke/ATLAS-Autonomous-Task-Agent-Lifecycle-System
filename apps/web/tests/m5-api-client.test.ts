@@ -132,4 +132,86 @@ describe("AtlasApiClient M3-M5 methods", () => {
       client.downloadExecutionArtifact("tok", "ex-1", "bad"),
     ).rejects.toBeInstanceOf(AtlasApiError);
   });
+
+  it("calls Wave 5b capabilities endpoints with encoding, CSRF headers, and error propagation", async () => {
+    const calls: Array<{
+      url: string;
+      method: string;
+      body: string | null;
+      csrf: string | null;
+    }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const headers = new Headers(init?.headers);
+      calls.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        body: init?.body ? String(init.body) : null,
+        csrf: headers.get("X-CSRF-Token"),
+      });
+      if (String(input).endsWith("/missing-tool")) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: "TOOL_NOT_FOUND",
+              message: "Not found",
+              request_id: "req-404",
+              details: {},
+            },
+          }),
+          { status: 404, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    const client = new AtlasApiClient(
+      "http://api.local/api/v1",
+      mockFetch,
+      () => "atlas_csrf_token=csrf-xyz",
+    );
+
+    await client.getToolDefinition("tok", "python.execute", "1.0.0");
+    await client.updateToolEnabled("tok", "python.execute", "1.0.0", {
+      is_enabled: false,
+    });
+    await client.revokeDevice("tok", "dev-123");
+    await client.deactivateWorkspace("tok", "ws-456");
+
+    expect(calls).toEqual([
+      {
+        url: "http://api.local/api/v1/tools/python.execute?version=1.0.0",
+        method: "GET",
+        body: null,
+        csrf: null,
+      },
+      {
+        url: "http://api.local/api/v1/tools/python.execute/1.0.0",
+        method: "PATCH",
+        body: JSON.stringify({ is_enabled: false }),
+        csrf: "csrf-xyz",
+      },
+      {
+        url: "http://api.local/api/v1/devices/dev-123/revoke",
+        method: "POST",
+        body: JSON.stringify({}),
+        csrf: "csrf-xyz",
+      },
+      {
+        url: "http://api.local/api/v1/workspaces/ws-456",
+        method: "DELETE",
+        body: null,
+        csrf: "csrf-xyz",
+      },
+    ]);
+
+    await expect(
+      client.getToolDefinition("tok", "missing-tool"),
+    ).rejects.toMatchObject({
+      code: "TOOL_NOT_FOUND",
+      status: 404,
+    });
+  });
 });

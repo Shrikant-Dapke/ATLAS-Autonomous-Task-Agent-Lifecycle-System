@@ -44,6 +44,10 @@ export function CommandPalette({
   const canViewApprovals = hasPermission(permissions, "approvals:read:own");
   const canViewExecutions = hasPermission(permissions, "executions:read:own");
   const canViewAgents = hasPermission(permissions, "agents:read");
+  const canViewCapabilities =
+    hasPermission(permissions, "tools:read") ||
+    hasPermission(permissions, "devices:manage:own") ||
+    hasPermission(permissions, "workspaces:manage:own");
   const canViewMemory =
     hasPermission(permissions, "memories:read:own") ||
     hasPermission(permissions, "knowledge:read:own");
@@ -182,6 +186,18 @@ export function CommandPalette({
                   description: "Inspect built-in and custom agents, tools, and versions",
                   keywords: "agents catalog registry tools versions",
                   run: () => go("/agents"),
+                },
+              ]
+            : []),
+          ...(canViewCapabilities
+            ? [
+                {
+                  id: "nav-capabilities",
+                  section: "Navigation" as const,
+                  label: "Capabilities Hub",
+                  description: "Inspect tools, paired desktop devices, and authorized workspaces",
+                  keywords: "capabilities tools devices workspaces bridge catalog",
+                  run: () => go("/capabilities"),
                 },
               ]
             : []),
@@ -337,7 +353,9 @@ export function CommandPalette({
     canCreateTask,
     canViewAgents,
     canViewApprovals,
+    canViewCapabilities,
     canViewExecutions,
+    canViewMemory,
     canViewTasks,
     onOpenChange,
     pendingApprovalsCount,
