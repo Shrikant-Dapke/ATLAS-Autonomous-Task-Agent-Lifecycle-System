@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   API_REQUEST_TIMEOUT_MS,
@@ -7,6 +9,7 @@ import {
   buildInternalMainApiUrl,
   buildValidatedApiUrl,
   getSecureWebPreferences,
+  isAllowedApiRoute,
   isAllowedExternalUrl,
   isAllowedNavigationUrl,
   isTrustedSenderFrameUrl,
@@ -219,5 +222,98 @@ describe("Desktop IPC API proxy validation (dual pre/post-normalization + deskto
     // Renderer IPC proxy MUST still block /bridge/ticket
     expect(() => validateApiRequest({ method: "POST", path: "/bridge/ticket", body: "{}" })).toThrow();
     expect(() => buildValidatedApiUrl("http://localhost:8000/api/v1", "/bridge/ticket")).toThrow();
+  });
+
+  it("enforces strict method + exact regex allowlist for Wave 7 desktop routes", () => {
+    const sampleUuid = "11111111-2222-3333-4444-555555555555";
+    const allowed: Array<[string, string]> = [
+      ["GET", "/dashboard/summary"],
+      ["GET", "/users/me"],
+      ["GET", "/users/me/preferences"],
+      ["GET", "/tasks"],
+      ["POST", "/tasks"],
+      ["GET", `/tasks/${sampleUuid}`],
+      ["POST", `/tasks/${sampleUuid}/plan`],
+      ["POST", `/tasks/${sampleUuid}/execute`],
+      ["POST", `/tasks/${sampleUuid}/cancel`],
+      ["POST", `/tasks/${sampleUuid}/retry`],
+      ["GET", `/tasks/${sampleUuid}/events`],
+      ["GET", "/agents"],
+      ["GET", `/agents/${sampleUuid}`],
+      ["GET", "/tools"],
+      ["GET", "/tools/doc.generate"],
+      ["GET", `/approvals/${sampleUuid}`],
+      ["POST", `/approvals/${sampleUuid}/approve`],
+      ["POST", `/approvals/${sampleUuid}/reject`],
+      ["POST", `/approvals/${sampleUuid}/cancel`],
+      ["DELETE", `/workspaces/${sampleUuid}`],
+      ["POST", `/devices/${sampleUuid}/revoke`],
+    ];
+    for (const [method, routePath] of allowed) {
+      expect(isAllowedApiRoute(method, routePath)).toBe(true);
+      const req = validateApiRequest({ method, path: routePath });
+      expect(buildValidatedApiUrl("http://localhost:8000/api/v1", req.path, req.method)).toBe(
+        `http://localhost:8000/api/v1${routePath}`,
+      );
+    }
+
+    // Unauthorized HTTP methods on allowed paths MUST reject
+    const disallowedMethodPairs: Array<[string, string]> = [
+      ["POST", "/dashboard/summary"],
+      ["PATCH", "/users/me"],
+      ["PATCH", "/users/me/preferences"],
+      ["DELETE", `/tasks/${sampleUuid}`],
+      ["PATCH", `/tasks/${sampleUuid}`],
+      ["POST", "/agents"],
+      ["PATCH", `/agents/${sampleUuid}`],
+      ["PATCH", "/tools/doc.generate/1.0.0"],
+      ["GET", "/auth/desktop/login"],
+      ["DELETE", `/approvals/${sampleUuid}`],
+      ["GET", `/tasks/${sampleUuid}/plan`],
+      ["DELETE", `/devices/${sampleUuid}/revoke`],
+    ];
+    for (const [method, routePath] of disallowedMethodPairs) {
+      expect(isAllowedApiRoute(method, routePath)).toBe(false);
+      expect(() => validateApiRequest({ method, path: routePath })).toThrow();
+      expect(() =>
+        buildValidatedApiUrl(
+          "http://localhost:8000/api/v1",
+          routePath,
+          method as "GET" | "POST" | "PATCH" | "DELETE",
+        ),
+      ).toThrow();
+    }
+
+    // Blocked paths and malformed IDs MUST reject
+    for (const [method, badPath] of [
+      ["GET", "/realtime/tickets"],
+      ["POST", "/realtime/tickets"],
+      ["GET", "/admin/users"],
+      ["POST", "/users/me/deactivate"],
+      ["POST", "/users/me/delete"],
+      ["GET", "/users/me/security-events"],
+      ["GET", "/tasks/not-a-uuid"],
+      ["POST", "/tasks/123/plan"],
+      ["GET", "/agents/not-a-uuid"],
+      ["GET", "/tasks/extra/path"],
+    ] as Array<[string, string]>) {
+      expect(isAllowedApiRoute(method, badPath)).toBe(false);
+      expect(() => validateApiRequest({ method, path: badPath })).toThrow();
+    }
+  });
+
+  it("preserves strict connect-src 'none' CSP and offline system fonts in renderer assets", () => {
+    const htmlPath = path.resolve(__dirname, "../src/renderer/index.html");
+    const cssPath = path.resolve(__dirname, "../src/renderer/src/styles.css");
+    const html = fs.readFileSync(htmlPath, "utf-8");
+    const css = fs.readFileSync(cssPath, "utf-8");
+
+    expect(html).toContain("connect-src 'none'");
+    expect(html).not.toMatch(/https?:\/\/fonts\./i);
+    expect(html).not.toMatch(/<script[^>]+src=["']https?:/i);
+    expect(css).not.toMatch(/@import\s+url\(\s*['"]?https?:/i);
+    expect(css).not.toMatch(/fonts\.googleapis\.com/i);
+    expect(css).toContain('[data-theme="dark"]');
+    expect(css).toContain('[data-theme="light"]');
   });
 });

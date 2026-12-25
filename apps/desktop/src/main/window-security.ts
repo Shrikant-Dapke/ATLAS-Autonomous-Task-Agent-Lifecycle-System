@@ -17,12 +17,74 @@ export interface ApiProxyRequestInput {
   body?: string | null;
 }
 
+export type AllowedApiMethod = "GET" | "POST" | "PATCH" | "DELETE";
+
 export interface ValidatedApiRequest {
-  method: "GET" | "POST" | "PATCH" | "DELETE";
+  method: AllowedApiMethod;
   path: string;
   headers: Record<string, string>;
   body?: string;
 }
+
+interface AllowedRouteRule {
+  methods: ReadonlySet<AllowedApiMethod>;
+  pattern: RegExp;
+}
+
+const UUID_SEG = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+const UUID_LOOSE = "[0-9a-fA-F-]{36}";
+
+export const ALLOWED_API_ROUTE_RULES: readonly AllowedRouteRule[] = [
+  // Liveness, readiness & authenticated identity
+  { methods: new Set(["GET"]), pattern: /^\/health$/ },
+  { methods: new Set(["GET"]), pattern: /^\/ready$/ },
+  { methods: new Set(["GET"]), pattern: /^\/auth\/me$/ },
+  { methods: new Set(["POST"]), pattern: /^\/auth\/logout-all$/ },
+  { methods: new Set(["POST"]), pattern: /^\/auth\/change-password$/ },
+  // Explicit desktop token-pair channel (zero cookies)
+  { methods: new Set(["POST"]), pattern: /^\/auth\/desktop\/(register|login|refresh|logout)$/ },
+  // Sessions & linked OAuth identities
+  { methods: new Set(["GET"]), pattern: /^\/auth\/sessions$/ },
+  { methods: new Set(["DELETE"]), pattern: /^\/auth\/sessions\/[0-9a-zA-Z-]+$/ },
+  { methods: new Set(["GET"]), pattern: /^\/auth\/oauth\/identities$/ },
+  { methods: new Set(["DELETE"]), pattern: /^\/auth\/oauth\/identities\/[a-z0-9_-]+$/ },
+  // Read-only tools discovery (PATCH /tools/* strictly blocked on desktop)
+  { methods: new Set(["GET"]), pattern: /^\/tools$/ },
+  { methods: new Set(["GET"]), pattern: /^\/tools\/[a-zA-Z0-9._-]+$/ },
+  // Scoped execution inspection & controls
+  { methods: new Set(["GET"]), pattern: /^\/executions$/ },
+  { methods: new Set(["GET"]), pattern: new RegExp(`^/executions/${UUID_LOOSE}$`) },
+  { methods: new Set(["GET"]), pattern: new RegExp(`^/executions/${UUID_LOOSE}/artifacts$`) },
+  {
+    methods: new Set(["POST"]),
+    pattern: new RegExp(`^/executions/${UUID_LOOSE}/(cancel|retry|reapproval)$`),
+  },
+  // Own-scope approvals & hash-bound decisions
+  { methods: new Set(["GET"]), pattern: /^\/approvals$/ },
+  { methods: new Set(["GET"]), pattern: new RegExp(`^/approvals/${UUID_LOOSE}$`) },
+  {
+    methods: new Set(["POST"]),
+    pattern: new RegExp(`^/approvals/${UUID_LOOSE}/(approve|reject|cancel)$`),
+  },
+  // Enrolled devices & authorized local workspaces
+  { methods: new Set(["GET", "POST"]), pattern: /^\/devices$/ },
+  { methods: new Set(["POST"]), pattern: new RegExp(`^/devices/${UUID_LOOSE}/revoke$`) },
+  { methods: new Set(["GET", "POST"]), pattern: /^\/workspaces$/ },
+  { methods: new Set(["DELETE"]), pattern: new RegExp(`^/workspaces/${UUID_LOOSE}$`) },
+  // M7 Wave 7 audited Desktop Hybrid Mission Control routes
+  { methods: new Set(["GET"]), pattern: /^\/dashboard\/summary$/ },
+  { methods: new Set(["GET"]), pattern: /^\/users\/me$/ },
+  { methods: new Set(["GET"]), pattern: /^\/users\/me\/preferences$/ },
+  { methods: new Set(["GET", "POST"]), pattern: /^\/tasks$/ },
+  { methods: new Set(["GET"]), pattern: new RegExp(`^/tasks/${UUID_SEG}$`) },
+  {
+    methods: new Set(["POST"]),
+    pattern: new RegExp(`^/tasks/${UUID_SEG}/(plan|execute|cancel|retry)$`),
+  },
+  { methods: new Set(["GET"]), pattern: new RegExp(`^/tasks/${UUID_SEG}/events$`) },
+  { methods: new Set(["GET"]), pattern: /^\/agents$/ },
+  { methods: new Set(["GET"]), pattern: new RegExp(`^/agents/${UUID_SEG}$`) },
+];
 
 export const DESKTOP_TRANSPORT_HEADER = "x-atlas-desktop-client";
 export const DESKTOP_TRANSPORT_VALUE = "electron-ipc";
@@ -110,40 +172,18 @@ export function isTrustedSenderFrameUrl(
   return isAllowedNavigationUrl(frameUrl, allowedDevOrigin, allowedRendererFileUrl, platform);
 }
 
+export function isAllowedApiRoute(method: string, pathOnly: string): boolean {
+  const normalizedMethod = method.toUpperCase() as AllowedApiMethod;
+  if (!ALLOWED_API_METHODS.has(normalizedMethod)) {
+    return false;
+  }
+  return ALLOWED_API_ROUTE_RULES.some(
+    (rule) => rule.methods.has(normalizedMethod) && rule.pattern.test(pathOnly),
+  );
+}
+
 export function isAllowedApiSubPath(pathOnly: string): boolean {
-  if (
-    pathOnly === "/health" ||
-    pathOnly === "/ready" ||
-    pathOnly === "/auth/me" ||
-    pathOnly === "/auth/logout-all" ||
-    pathOnly === "/auth/change-password"
-  ) {
-    return true;
-  }
-  if (pathOnly.startsWith("/auth/desktop/") && pathOnly.length > "/auth/desktop/".length) {
-    return true;
-  }
-  if (pathOnly === "/auth/sessions" || pathOnly.startsWith("/auth/sessions/")) {
-    return true;
-  }
-  if (pathOnly === "/auth/oauth/identities" || pathOnly.startsWith("/auth/oauth/identities/")) {
-    return true;
-  }
-  if (
-    pathOnly === "/tools" ||
-    pathOnly.startsWith("/tools/") ||
-    pathOnly === "/executions" ||
-    pathOnly.startsWith("/executions/") ||
-    pathOnly === "/approvals" ||
-    pathOnly.startsWith("/approvals/") ||
-    pathOnly === "/devices" ||
-    pathOnly.startsWith("/devices/") ||
-    pathOnly === "/workspaces" ||
-    pathOnly.startsWith("/workspaces/")
-  ) {
-    return true;
-  }
-  return false;
+  return ALLOWED_API_ROUTE_RULES.some((rule) => rule.pattern.test(pathOnly));
 }
 
 const PRE_NORMALIZATION_FORBIDDEN_RE = /%2e|%2f|%5c|%25|%00|%0a|%0d|[\u0000-\u001f\u007f#\\]/i;
@@ -167,8 +207,8 @@ export function validateApiRequest(input: ApiProxyRequestInput): ValidatedApiReq
   }
 
   const [pathOnly] = rawPath.split("?");
-  if (!isAllowedApiSubPath(pathOnly)) {
-    throw new Error(`Disallowed API path: ${pathOnly}`);
+  if (!isAllowedApiRoute(method, pathOnly)) {
+    throw new Error(`Disallowed API route: ${method} ${pathOnly}`);
   }
 
   const sanitizedHeaders: Record<string, string> = {};
@@ -207,7 +247,11 @@ export function validateApiRequest(input: ApiProxyRequestInput): ValidatedApiReq
   };
 }
 
-export function buildValidatedApiUrl(apiBaseUrl: string, validatedPath: string): string {
+export function buildValidatedApiUrl(
+  apiBaseUrl: string,
+  validatedPath: string,
+  method?: AllowedApiMethod,
+): string {
   if (typeof validatedPath !== "string" || PRE_NORMALIZATION_FORBIDDEN_RE.test(validatedPath)) {
     throw new Error("Invalid API request path before normalization");
   }
@@ -242,15 +286,20 @@ export function buildValidatedApiUrl(apiBaseUrl: string, validatedPath: string):
     throw new Error("Malformed percent-encoded API path");
   }
 
+  const checkPath = (candidate: string): boolean =>
+    method ? isAllowedApiRoute(method, candidate) : isAllowedApiSubPath(candidate);
+
   if (
     normalizedSubPath.includes("..") ||
     normalizedSubPath.includes("//") ||
     decodedSubPath.includes("..") ||
     decodedSubPath.includes("\\") ||
-    !isAllowedApiSubPath(normalizedSubPath) ||
-    !isAllowedApiSubPath(decodedSubPath)
+    !checkPath(normalizedSubPath) ||
+    !checkPath(decodedSubPath)
   ) {
-    throw new Error(`Disallowed normalized API path: ${normalizedSubPath}`);
+    throw new Error(
+      `Disallowed normalized API route: ${method ? `${method} ` : ""}${normalizedSubPath}`,
+    );
   }
 
   return target.toString();

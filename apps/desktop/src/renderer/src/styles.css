@@ -1,1 +1,135 @@
 @import "tailwindcss";
+
+@theme inline {
+  --font-sans: "Inter", "Segoe UI", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root,
+[data-theme="dark"] {
+  --atlas-bg-canvas: #070A10;
+  --atlas-bg-rail: #0B0F17;
+  --atlas-bg-surface: #101622;
+  --atlas-bg-elevated: #161E2E;
+  --atlas-border-subtle: rgba(148, 163, 184, 0.12);
+  --atlas-border-strong: rgba(148, 163, 184, 0.24);
+  --atlas-text-primary: #F1F5F9;
+  --atlas-text-secondary: #94A3B8;
+  --atlas-text-muted: #7C8EA6;
+  --atlas-accent-primary: #22D3EE;
+  --atlas-accent-primary-soft: rgba(34, 211, 238, 0.14);
+  --atlas-accent-ai: #818CF8;
+  --atlas-accent-ai-soft: rgba(129, 140, 248, 0.14);
+  --atlas-status-ok: #34D399;
+  --atlas-status-ok-soft: rgba(52, 211, 153, 0.14);
+  --atlas-status-warn: #FBBF24;
+  --atlas-status-warn-soft: rgba(251, 191, 36, 0.14);
+  --atlas-status-high: #FB923C;
+  --atlas-status-high-soft: rgba(251, 146, 60, 0.14);
+  --atlas-status-danger: #F87171;
+  --atlas-status-danger-soft: rgba(248, 113, 113, 0.14);
+  --atlas-shadow-elevated: 0 20px 50px -12px rgba(2, 6, 23, 0.72), 0 0 0 1px var(--atlas-border-subtle);
+  --atlas-backdrop: rgba(4, 7, 13, 0.76);
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --atlas-bg-canvas: #F6F8FB;
+  --atlas-bg-rail: #FFFFFF;
+  --atlas-bg-surface: #FFFFFF;
+  --atlas-bg-elevated: #F1F5F9;
+  --atlas-border-subtle: rgba(15, 23, 42, 0.08);
+  --atlas-border-strong: rgba(15, 23, 42, 0.16);
+  --atlas-text-primary: #0F172A;
+  --atlas-text-secondary: #475569;
+  --atlas-text-muted: #64748B;
+  --atlas-accent-primary: #0891B2;
+  --atlas-accent-primary-soft: rgba(8, 145, 178, 0.12);
+  --atlas-accent-ai: #4F46E5;
+  --atlas-accent-ai-soft: rgba(79, 70, 229, 0.10);
+  --atlas-status-ok: #059669;
+  --atlas-status-ok-soft: rgba(5, 150, 105, 0.12);
+  --atlas-status-warn: #D97706;
+  --atlas-status-warn-soft: rgba(217, 119, 6, 0.12);
+  --atlas-status-high: #EA580C;
+  --atlas-status-high-soft: rgba(234, 88, 12, 0.12);
+  --atlas-status-danger: #DC2626;
+  --atlas-status-danger-soft: rgba(220, 38, 38, 0.12);
+  --atlas-shadow-elevated: 0 20px 50px -12px rgba(15, 23, 42, 0.16), 0 0 0 1px var(--atlas-border-subtle);
+  --atlas-backdrop: rgba(15, 23, 42, 0.36);
+  color-scheme: light;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--atlas-bg-canvas);
+    color: var(--atlas-text-primary);
+    font-family: var(--font-sans);
+    text-rendering: optimizeLegibility;
+  }
+
+  *:focus-visible {
+    outline: 2px solid var(--atlas-accent-primary);
+    outline-offset: 2px;
+  }
+}
+
+.atlas-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.atlas-surface {
+  background-color: var(--atlas-bg-surface);
+  border: 1px solid var(--atlas-border-subtle);
+}
+
+.atlas-surface-elevated {
+  background-color: var(--atlas-bg-elevated);
+  border: 1px solid var(--atlas-border-strong);
+  box-shadow: var(--atlas-shadow-elevated);
+}
+
+@keyframes atlas-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+@keyframes atlas-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.atlas-pulse {
+  animation: atlas-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.atlas-fade-in {
+  animation: atlas-fade-in 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atlas-pulse,
+  .atlas-fade-in {
+    animation: none !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+}

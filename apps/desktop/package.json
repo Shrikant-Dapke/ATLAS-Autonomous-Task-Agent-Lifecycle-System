@@ -2,7 +2,7 @@
   "name": "@atlas/desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "ATLAS Desktop Application (M1 Foundation Shell)",
+  "description": "ATLAS Desktop Application (Hybrid Autonomous Mission Control)",
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",

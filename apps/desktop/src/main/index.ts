@@ -122,12 +122,12 @@ function createMainWindow(): BrowserWindow {
   const preloadPath = path.join(__dirname, "../preload/index.js");
 
   const mainWindow = new BrowserWindow({
-    width: 1120,
-    height: 760,
+    width: 1200,
+    height: 780,
     minWidth: 800,
     minHeight: 600,
     title: "ATLAS Desktop",
-    backgroundColor: "#020617",
+    backgroundColor: "#070A10",
     webPreferences: getSecureWebPreferences(preloadPath),
   });
 
@@ -191,7 +191,7 @@ app.whenReady().then(() => {
   ipcMain.handle("atlas:api-request", async (event, rawRequest: ApiProxyRequestInput) => {
     assertTrustedSender(event.senderFrame?.url);
     const validated = validateApiRequest(rawRequest);
-    const targetUrl = buildValidatedApiUrl(API_BASE_URL, validated.path);
+    const targetUrl = buildValidatedApiUrl(API_BASE_URL, validated.path, validated.method);
     const res = await fetch(targetUrl, {
       method: validated.method,
       headers: {

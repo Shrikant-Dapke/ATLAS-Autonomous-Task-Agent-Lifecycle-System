@@ -185,6 +185,51 @@ async function main() {
     });
     assert.equal(ticketProxyRejected, true, "/bridge/ticket must remain blocked from renderer IPC");
 
+    // Security Probe 7: strict method + exact regex allowlist blocks disallowed routes/methods
+    const strictMatrixRejected = await page.evaluate(async () => {
+      const blocked = [
+        { method: "POST", path: "/dashboard/summary", body: "{}" },
+        { method: "PATCH", path: "/users/me/preferences", body: "{}" },
+        { method: "POST", path: "/agents", body: "{}" },
+        { method: "PATCH", path: "/tools/doc.generate/1.0.0", body: "{}" },
+        { method: "GET", path: "/realtime/tickets" },
+        { method: "GET", path: "/admin/users" },
+        { method: "GET", path: "/tasks/not-a-uuid" },
+      ];
+      for (const req of blocked) {
+        try {
+          await window.atlasDesktop.apiRequest(req);
+          return false;
+        } catch {
+          // Expected strict allowlist rejection
+        }
+      }
+      return true;
+    });
+    assert.equal(
+      strictMatrixRejected,
+      true,
+      "Disallowed HTTP methods and paths must be rejected by strict desktop IPC allowlist",
+    );
+
+    // 4-Workspace Live Navigation Probe (URL stays pinned to file:///, zero web storage)
+    await page.getByRole("button", { name: "Missions", exact: true }).click();
+    await page.getByRole("heading", { name: "Launch Mission" }).waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: "Approvals", exact: true }).click();
+    await page.getByText(/approvals in queue|Select an approval request/i).first().waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: "Health & Session", exact: true }).click();
+    await page.getByText("Security Posture & Diagnostics").waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: "Bridge", exact: true }).click();
+    await page.getByRole("heading", { name: "Local Execution Bridge" }).waitFor({ timeout: 10_000 });
+    assert.equal(page.url(), initialUrl, "4-workspace navigation must keep renderer URL pinned");
+
+    const storageCounts = await page.evaluate(() => ({
+      local: window.localStorage.length,
+      session: window.sessionStorage.length,
+    }));
+    assert.equal(storageCounts.local, 0, "Desktop localStorage must remain empty");
+    assert.equal(storageCounts.session, 0, "Desktop sessionStorage must remain empty");
+
     // Rotate Token (/auth/desktop/refresh)
     await page.getByRole("button", { name: "Rotate Token" }).click();
     await page.getByText("Desktop session token rotated.").waitFor({ timeout: 15_000 });
